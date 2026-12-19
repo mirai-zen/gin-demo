@@ -33,6 +33,21 @@ spec:
             {{- if .Values.observability.enabled }}
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
               value: "{{ .Values.observability.otlpEndpoint }}"
+            {{- if .Values.observability.logsEndpoint }}
+            - name: OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+              value: "{{ .Values.observability.logsEndpoint }}"
+            {{- end }}
+            {{- if .Values.observability.metricsEndpoint }}
+            - name: OTEL_EXPORTER_OTLP_METRICS_ENDPOINT
+              value: "{{ .Values.observability.metricsEndpoint }}"
+            {{- end }}
+            {{- end }}
+            {{- if .Values.database.enabled }}
+            - name: DATABASE_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.secretName }}
+                  key: {{ .Values.database.secretKey }}
             {{- end }}
           readinessProbe:
             httpGet:

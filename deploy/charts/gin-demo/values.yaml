@@ -26,12 +26,25 @@ resources:
     cpu: 200m
     memory: 128Mi
 
-# 可观测性：OTLP/HTTP 发到 jaeger.observability.svc:4318
+# 可观测性
 observability:
   enabled: true
-  otlpEndpoint: http://jaeger.observability.svc:4318
   serviceName: gin-demo
+  # OTLP base URL：trace 发这里（Jaeger v2 的 OTLP/HTTP 4318）
+  otlpEndpoint: http://jaeger.observability.svc:4318
+  # OTLP 日志：Loki 原生 /otlp 入口（LogQL 里标签为 service_name="gin-demo"）
+  logsEndpoint: http://loki.observability.svc:3100/otlp/v1/logs
+  # OTLP 指标 push：Prometheus OTLP 接收器（需 web.enable-otlp-receiver=true，已在 observability/prometheus values 里开启）
+  metricsEndpoint: http://prometheus-kube-prometheus-prometheus.observability.svc:9090/api/v1/otlp/v1/metrics
+  # 同时保留 /metrics 拉取（ServiceMonitor）
   prometheus:
     enabled: true
     interval: 15s
     scrapeTimeout: 10s
+
+# 数据库（MySQL 在 WSL Docker 里，Pod 经 host.docker.internal:3306 访问）
+# DSN 不写死在 values 里：values 只放 Secret 名和 key，由外部创建 Secret（见 docs/argocd-deploy.md）
+database:
+  enabled: true
+  secretName: gin-demo-db
+  secretKey: DATABASE_DSN
