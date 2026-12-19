@@ -16,7 +16,10 @@ service:
 
 ingress:
   enabled: true
-  host: gin-demo.mirai-wsl.net
+  # 业务应用命名规则：<命名空间>.mirai-wsl.net/<应用名>[.微服务名]/
+  host: forge-test.mirai-wsl.net
+  # 路径前缀：/<应用名>；多微服务时可扩展为 /<应用名>/<微服务名>
+  path: /gin-demo
 
 resources:
   requests:

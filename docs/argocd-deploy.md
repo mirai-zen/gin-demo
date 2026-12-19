@@ -6,7 +6,7 @@
 **新增的日志/指标/数据库细节见 `docs/observability-db.md`。**
 
 > 当前状态（2026-12-19 19:10 核对）：Application `gin-demo` 已建好（`Synced`/`Healthy`），Pod `gin-demo-xxxx` 在跑，  
-> 入口 `gin-demo.mirai-wsl.net` 走 ingress-nginx；镜像 `ghcr.io/mirai-zen/gin-demo:<tag>` public；  
+> 入口 `http://forge-test.mirai-wsl.net/gin-demo/` 走 ingress-nginx；镜像 `ghcr.io/mirai-zen/gin-demo:<tag>` public；  
 > `observability` ns 里 Prometheus / Grafana / Loki / Promtail / Jaeger 都在，Prometheus 已开 OTLP 接收器；  
 > 数据库 MySQL 在 WSL Docker 里（`host.docker.internal:3306`，库 `gin_demo`，表 `visits`）。  
 > **请先看 docs/observability-db.md 了解日志/指标/数据库的接入方式**（本手册是"第一次从零部署"的步骤，现已走通，留作参考）。
@@ -107,8 +107,8 @@ kubectl logs -n gin-demo deploy/gin-demo --tail=20
 
 ```bash
 # Mac 上（注意 --noproxy，否则会被本机代理接管）
-curl --noproxy '*' -H 'Host: gin-demo.mirai-wsl.net' http://100.117.83.21/healthz
-curl --noproxy '*' -H 'Host: gin-demo.mirai-wsl.net' http://100.117.83.21/hello/forge
+curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 http://forge-test.mirai-wsl.net/gin-demo/healthz
+curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 http://forge-test.mirai-wsl.net/gin-demo/hello/forge
 ```
 
 期望输出：
@@ -119,11 +119,11 @@ curl --noproxy '*' -H 'Host: gin-demo.mirai-wsl.net' http://100.117.83.21/hello/
 **数据库接口**（SQL 直接对接 MySQL，chart 用 `DATABASE_DSN` Secret 注入，见 `docs/observability-db.md`）：
 
 ```bash
-curl --noproxy '*' -X POST -H 'Host: gin-demo.mirai-wsl.net' 'http://100.117.83.21/visits/forge?note=demo'   # 写一行
-curl --noproxy '*' -H 'Host: gin-demo.mirai-wsl.net' http://100.117.83.21/visits                                  # 读最近 20 行
+curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 -X POST 'http://forge-test.mirai-wsl.net/gin-demo/visits/forge?note=demo'   # 写一行
+curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 http://forge-test.mirai-wsl.net/gin-demo/visits                                  # 读最近 20 行
 ```
 
-浏览器访问（可选）：Mac 的 `/etc/hosts` 加一行 `100.117.83.21 gin-demo.mirai-wsl.net`（需管理员权限），然后打开 `http://gin-demo.mirai-wsl.net/hello/forge`。
+浏览器访问（可选）：Mac 的 `/etc/hosts` 加一行 `100.117.83.21 forge-test.mirai-wsl.net`（需管理员权限），然后打开 `http://forge-test.mirai-wsl.net/gin-demo/hello/forge`。
 
 ---
 
@@ -134,7 +134,7 @@ curl --noproxy '*' -H 'Host: gin-demo.mirai-wsl.net' http://100.117.83.21/visits
 每打一次 `/hello/forge` 会生成一个 `GET /hello/:name` 的服务器 span，OTLP/HTTP 发到 `jaeger.observability.svc:4318`。
 
 ```bash
-curl --noproxy '*' -H 'Host: gin-demo.mirai-wsl.net' http://100.117.83.21/hello/forge   # 多打几次
+curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 http://forge-test.mirai-wsl.net/gin-demo/hello/forge   # 多打几次
 ```
 
 - 打开 `http://jaeger.mirai-wsl.net` → Service 下拉里选 **`gin-demo`** → Find Traces，应看到 `GET /hello/:name` 的 span（attributes 里有 `demo.name=forge`、`http.response.status_code=200`）。

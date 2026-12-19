@@ -51,10 +51,10 @@
 
 ```bash
 # ① 经 Ingress 调接口
-curl --noproxy '*' -H 'Host: gin-demo.mirai-wsl.net' http://100.117.83.21/healthz          # {"db":"ok",...}
-curl --noproxy '*' -X POST -H 'Host: gin-demo.mirai-wsl.net' 'http://100.117.83.21/visits/forge?note=demo'  # {"status":"inserted"}
-curl --noproxy '*' -H 'Host: gin-demo.mirai-wsl.net' http://100.117.83.21/visits           # 读回 rows
-curl --noproxy '*' -H 'Host: gin-demo.mirai-wsl.net' http://100.117.83.21/hello/forge      # trace_id
+curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 http://forge-test.mirai-wsl.net/gin-demo/healthz          # {"db":"ok",...}
+curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 -X POST 'http://forge-test.mirai-wsl.net/gin-demo/visits/forge?note=demo'  # {"status":"inserted"}
+curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 http://forge-test.mirai-wsl.net/gin-demo/visits           # 读回 rows
+curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 http://forge-test.mirai-wsl.net/gin-demo/hello/forge      # trace_id
 
 # ② Jaeger（UI: http://jaeger.mirai-wsl.net，Service 选 gin-demo）
 curl -s 'http://jaeger/api/v3/services'  → 包含 "gin-demo"
