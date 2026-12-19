@@ -40,14 +40,14 @@ git push -u origin main
 2. **GHCR 包可见性**（关键，容易漏）：
    - 首次推送后到 `https://github.com/users/mirai-zen/packages/container/gin-demo/settings`  
      把 Package visibility 改成 **Public**（或确认是 public）。
-   - 如果保持 private：需要在 `gin-demo` namespace 建 `kubernetes.io/dockerconfigjson` Secret，并在 chart 的 `imagePullSecrets` 里填名字（见文末「可选」）。
+   - 如果保持 private：需要在 `forge-test` namespace 建 `kubernetes.io/dockerconfigjson` Secret，并在 chart 的 `imagePullSecrets` 里填名字（见文末「可选」）。
    - 目前 `gh auth status` 的 token 只有 `repo`/`gist`/`read:org`，**没有 `write:packages`**——但 CI 用的是仓库内置的 `GITHUB_TOKEN`，workflow 里写了 `permissions: packages: write` 即可，不需要你本地登录 GHCR。只有你想在 WSL 手动 `docker push` 时才需要 `gh auth refresh -s write:packages` + `docker login ghcr.io`。
 
 ---
 
 ## 第 1 步：在 ArgoCD 建 Application（你自己操作）
 
-`argocd/application.yaml` 已经写好（`repoURL: https://github.com/mirai-zen/gin-demo.git`、path `deploy/charts/gin-demo`、目标 ns `gin-demo`、automated prune+selfHeal、`CreateNamespace=true`）。两种方式选一种：
+`argocd/application.yaml` 已经写好（`repoURL: https://github.com/mirai-zen/gin-demo.git`、path `deploy/charts/gin-demo`、目标 ns `forge-test`、automated prune+selfHeal、`CreateNamespace=true`）。两种方式选一种：
 
 **方式 A：kubectl apply（推荐）**
 
@@ -78,7 +78,7 @@ ssh wsl 'KUBECONFIG=/root/.kube/config kubectl apply -f /tmp/application.yaml'
 - Revision：`HEAD`（或 `main`）
 - Path：`deploy/charts/gin-demo`
 - Cluster URL：`https://kubernetes.default.svc`
-- Namespace：`gin-demo`  
+- Namespace：`forge-test`  
   → Create。建完会几秒～3 分钟内自动 sync（ArgoCD 默认轮询）。
 
 **sync 后看状态**：
@@ -148,7 +148,7 @@ curl --noproxy '*' -H 'Host: gin-demo.mirai-wsl.net' http://100.117.83.21/hello/
 
 ### 3.2 指标 → Prometheus（ServiceMonitor）
 
-chart 里带了 `ServiceMonitor`（`monitoring.coreos.com/v1`，selector 匹配 `app: gin-demo`，`namespaceSelector.matchNames: [gin-demo]`，endpoint `http` → `/metrics`）。Prometheus 的 `serviceMonitorSelector: {}`（空=全选）且 `serviceMonitorNamespaceSelector: {}`（全 ns），所以会自动发现。
+chart 里带了 `ServiceMonitor`（`monitoring.coreos.com/v1`，selector 匹配 `app: gin-demo`，`namespaceSelector.matchNames: [forge-test]`，endpoint `http` → `/metrics`）。Prometheus 的 `serviceMonitorSelector: {}`（空=全选）且 `serviceMonitorNamespaceSelector: {}`（全 ns），所以会自动发现。
 
 ```bash
 # Mac 上能访问 Prometheus（hosts 已有 prom.mirai-wsl.net）
@@ -156,20 +156,20 @@ curl --noproxy '*' -H 'Host: prom.mirai-wsl.net' 'http://100.117.83.21/api/v1/ta
 # 或者直接在 Prometheus UI: http://prom.mirai-wsl.net/targets 找 job="gin-demo"
 ```
 
-期望在 Prometheus 查询：`gin_demo_http_requests_total{namespace="gin-demo"}` 有数据，`gin_demo_http_request_duration_seconds_bucket` 有分位数。若没有：
+期望在 Prometheus 查询：`gin_demo_http_requests_total{namespace="forge-test"}` 有数据，`gin_demo_http_request_duration_seconds_bucket` 有分位数。若没有：
 
 - `kubectl get servicemonitor -n gin-demo`，`kubectl describe servicemonitor -n gin-demo gin-demo`；
-- Prometheus 目标是 `namespace` 看 `gin-demo` 的 job 是否 DOWN；Service 端口名必须是 `http`（chart 里是）。
+- Prometheus 目标是 `namespace` 看 `forge-test` 的 job 是否 DOWN；Service 端口名必须是 `http`（chart 里是）。
 - 注意 `ServiceMonitor` 的 label 在 chart 里写了 `release: prometheus`（kube-prometheus-stack 默认的 selector；此处 selector 是空的所以非必需，但留着无妨）。
 
 ### 3.3 日志 → Loki（两条路：Promtail 采 stdout + 应用直推 OTLP）
 
-- **Promtail 自动采 stdout**：`{namespace="gin-demo"}` 或 `{app="gin-demo"}`，日志行里带 `trace_id`。
+- **Promtail 自动采 stdout**：`{namespace="forge-test"}` 或 `{app="gin-demo"}`，日志行里带 `trace_id`。
 - **应用直推 OTLP 日志**：Deployment 里的 `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://loki.observability.svc:3100/otlp/v1/logs`，Loki 里用 `{service_name="gin-demo"}` 查（带 `severity_text`、`detected_level` 等结构字段）。注意这条日志是 app 重新格式化过的 `request method=... route=... status=...`，与 stdout 那份内容相同、格式略异；**两份都会进 Loki，属重复**，以后二选一即可（要 trace_id 就留 Promtail；要结构化字段就留 OTLP，并在代码里把 trace_id 放 attributes）。
 
 ### 3.4 指标 → Prometheus（两条路：ServiceMonitor 拉取 + OTLP 推送）
 
-- **拉取**：`gin_demo_http_requests_total{namespace="gin-demo"}`（来自 `/metrics`）。
+- **拉取**：`gin_demo_http_requests_total{namespace="forge-test"}`（来自 `/metrics`）。
 - **推送（OTLP）**：`gin_demo_otlp_requests_total{job="gin-demo"}`、`gin_demo_otlp_request_duration_seconds_bucket`。需要 Prometheus 开 `web.enable-otlp-receiver`——已在 `/root/k8s/forge/observability/prometheus/values.yaml` 里设置 `prometheus.prometheusSpec.enableOTLPReceiver: true`（应用后 flag 为 true，POST `/api/v1/otlp/v1/metrics` 返回 200）。推送侧指标资源属性里会带上 `service_name`、`service_version`（由 `promoteResourceAttributes` 提升成标签）。
 
 ---
@@ -177,9 +177,9 @@ curl --noproxy '*' -H 'Host: prom.mirai-wsl.net' 'http://100.117.83.21/api/v1/ta
 ## （可选）如果 GHCR 包设为 private
 
 1. 创建一个只读包 token（GitHub → Settings → Developer settings → Personal access tokens，勾 `read:packages`）。
-2. 在 `gin-demo` ns 建 Secret：
+2. 在 `forge-test` ns 建 Secret：
    ```bash
-   kubectl create ns gin-demo --dry-run=client -o yaml | kubectl apply -f -
+   kubectl create ns forge-test --dry-run=client -o yaml | kubectl apply -f -
    kubectl create secret docker-registry ghcr-pull -n gin-demo \
      --docker-server=ghcr.io --docker-username=mirai-zen --docker-password=<token>
    ```
@@ -205,7 +205,7 @@ kubectl rollout restart statefulset argocd-application-controller -n argocd
 | `go.opentelemetry.io/otel/sdk/log` | v1.48.0 | 日志 SDK，配 `otlploghttp` v0.24.0 推 Loki |
 | `go.opentelemetry.io/otel/sdk/metric` + `otlpmetrichttp` | v1.48.0 | 指标 SDK，推 Prometheus OTLP 接收器 |
 | Prometheus `enableOTLPReceiver` | observability/prometheus/values.yaml | 已 `helm upgrade` 生效，Prometheus Pod 滚动重启过一次 |
-| DB Secret | ns `gin-demo` 的 `gin-demo-db`（key `DATABASE_DSN`） | 手建，**不在 Git 里**；ArgoCD 不会删它（它不由 Application 管理） |
+| DB Secret | ns `forge-test` 的 `gin-demo-db`（key `DATABASE_DSN`） | 手建，**不在 Git 里**；ArgoCD 不会删它（它不由 Application 管理） |
 | MySQL 库与账号 | 库 `gin_demo`、表 `visits`、用户 `gin_demo@%` | 在 WSL 的 mysql 容器里手工建 |
 
 ## 回滚 / 清理
@@ -213,7 +213,7 @@ kubectl rollout restart statefulset argocd-application-controller -n argocd
 ```bash
 kubectl delete application -n argocd gin-demo --cascade=foreground   # finalizer 会删掉 ns 里所有资源
 # 如果 namespace 残留（rare）：
-kubectl delete ns gin-demo
+kubectl delete ns forge-test
 ```
 
-删除 Application 会按 finalizer `resources-finalizer.argocd.argoproj.io` 清理 Deployment/Service/Ingress/ServiceMonitor 和 `gin-demo` namespace。
+删除 Application 会按 finalizer `resources-finalizer.argocd.argoproj.io` 清理 Deployment/Service/Ingress/ServiceMonitor 和 `forge-test` namespace。
