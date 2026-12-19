@@ -2,7 +2,7 @@ replicaCount: 1
 
 image:
   repository: ghcr.io/mirai-zen/gin-demo
-  tag: "sha-01c1361"
+  tag: "sha-294a0d4"
   pullPolicy: IfNotPresent
 
 # GHCR 包若是 private，需要在 namespace 里建 imagePullSecret 并填这里；包设为 public 则留空
