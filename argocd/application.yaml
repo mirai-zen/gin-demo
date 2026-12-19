@@ -1,0 +1,33 @@
+# 把 gin-demo 部署到 forge 集群（ArgoCD Application）
+#
+# 用法（只需要 apply 一次）：
+#   kubectl apply -f argocd/application.yaml
+#
+# 前提：
+#   1. 仓库 github.com/mirai-zen/gin-demo 已推送（main 分支包含 deploy/charts/gin-demo）
+#   2. 仓库是 public；如果是 private，先给 ArgoCD 加 repository Secret（见 README）
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: gin-demo
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/mirai-zen/gin-demo.git
+    targetRevision: main
+    path: deploy/charts/gin-demo
+    helm:
+      valueFiles:
+        - values.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: gin-demo
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

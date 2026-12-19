@@ -1,0 +1,6 @@
+apiVersion: v2
+name: gin-demo
+description: Gin demo service with OpenTelemetry tracing and Prometheus metrics
+type: application
+version: 0.1.0
+appVersion: "dev"

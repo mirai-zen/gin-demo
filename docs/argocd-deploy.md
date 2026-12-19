@@ -1,0 +1,182 @@
+# 操作手册：把 gin-demo 用 ArgoCD 部署到 forge 集群
+
+这份手册给你自己动手用的。项目代码、Dockerfile、chart、CI workflow、Application YAML 都已经准备好，
+剩下 **建仓库 → 推代码 → 触发 CI → 在 ArgoCD 里应用 Application → 验证可观测性**。
+
+> 当前状态（2026-12-19 17:40 核对）：ArgoCD v3.5.1 运行中（ns `argocd`），**没有任何 Application**；
+> `argocd` ns 下**没有 repository Secret**（公开仓库不用）；集群有 `ingress-nginx`、MetalLB（`172.18.0.200`）、
+> `observability` ns（Prometheus / Grafana / Loki / Promtail / Jaeger）、`radar`、`metrics-server`。
+> Mac 的 `kubectl` 已指向集群（`kubectl get nodes` 可见 3 个 Ready 节点）；Mac 的 hosts 里**还没有** `gin-demo.mirai-wsl.net`。
+
+---
+
+## 第 0 步：建 GitHub 仓库并推代码（你选的是"你自己建仓"）
+
+仓库名建议 `mirai-zen/gin-demo`，**public**（这样 ArgoCD 不需要 Repository Secret）。
+
+1. 在 GitHub 建空仓库 `mirai-zen/gin-demo`（不勾 README/gitignore）。
+2. 本地初始化并推送：
+
+```bash
+cd /Users/mirai/Code/go/gin-demo
+git init -b main
+git add .
+git commit -m "feat: gin demo with otel + prometheus, helm chart, argocd"
+git remote add origin git@mirai-zen:mirai-zen/gin-demo.git     # 用 mirai-zen 这个 SSH 别名（Port 443）
+git push -u origin main
+```
+
+注意 remote 用 `git@mirai-zen:...` 而不是 `git@github.com:...`——你的 `~/.ssh/config` 里 `github.com` 是 `shaoxi-bot` 账号，`mirai-zen` 别名才是这个账号的 key。
+
+3. **推送后马上确认两件事**：
+   - GitHub → 仓库 → Settings → Actions → General：**Workflow permissions** 保持默认或 Allow；`packages: write` 在 workflow 里已声明，不需要改。
+   - 推送会触发 `.github/workflows/ci-cd.yml`：build 镜像 → 推 `ghcr.io/mirai-zen/gin-demo:sha-<7位>` → 用 `GITHUB_TOKEN` 回写 `deploy/charts/gin-demo/values.yaml` 的 `tag` 并 commit 回 main。
+   - 到 Actions 页面看这次 run 是否绿。**这一步没绿，后面不用做**。
+
+4. **GHCR 包可见性**（关键，容易漏）：
+   - 首次推送后到 `https://github.com/users/mirai-zen/packages/container/gin-demo/settings`
+     把 Package visibility 改成 **Public**（或确认是 public）。
+   - 如果保持 private：需要在 `gin-demo` namespace 建 `kubernetes.io/dockerconfigjson` Secret，并在 chart 的 `imagePullSecrets` 里填名字（见文末「可选」）。
+   - 目前 `gh auth status` 的 token 只有 `repo`/`gist`/`read:org`，**没有 `write:packages`**——但 CI 用的是仓库内置的 `GITHUB_TOKEN`，workflow 里写了 `permissions: packages: write` 即可，不需要你本地登录 GHCR。只有你想在 WSL 手动 `docker push` 时才需要 `gh auth refresh -s write:packages` + `docker login ghcr.io`。
+
+---
+
+## 第 1 步：在 ArgoCD 建 Application（你自己操作）
+
+`argocd/application.yaml` 已经写好（`repoURL: https://github.com/mirai-zen/gin-demo.git`、path `deploy/charts/gin-demo`、目标 ns `gin-demo`、automated prune+selfHeal、`CreateNamespace=true`）。两种方式选一种：
+
+**方式 A：kubectl apply（推荐）**
+
+```bash
+kubectl apply -f /Users/mirai/Code/go/gin-demo/argocd/application.yaml
+```
+
+确认 `kubectl` context 是 `kind-forge`（`kubectl config current-context`）。如果 Mac 的 kubeconfig 没指向集群，用 `ssh wsl` 在 WSL 上执行，把文件拷过去：
+
+```bash
+scp /Users/mirai/Code/go/gin-demo/argocd/application.yaml wsl:/tmp/
+ssh wsl 'KUBECONFIG=/root/.kube/config kubectl apply -f /tmp/application.yaml'
+```
+
+**方式 B：ArgoCD UI**
+
+浏览器开 `https://argocd.mirai-wsl.net`（自签证书点继续），登录 `admin` / 从 secret 取密码：
+`kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d`
+→ New App → 填：
+- Application Name：`gin-demo`
+- Project：`default`
+- Sync Policy：Automatic（Prune、Self Heal 勾上，Create Namespace 在 Sync Options 里勾上）
+- Repo URL：`https://github.com/mirai-zen/gin-demo.git`
+- Revision：`HEAD`（或 `main`）
+- Path：`deploy/charts/gin-demo`
+- Cluster URL：`https://kubernetes.default.svc`
+- Namespace：`gin-demo`
+→ Create。建完会几秒～3 分钟内自动 sync（ArgoCD 默认轮询）。
+
+**sync 后看状态**：
+
+```bash
+kubectl get application -n argocd gin-demo -o wide
+# 期望 SYNC STATUS=Synced，HEALTH STATUS=Healthy（首次可能要 30s~2min）
+kubectl get all,ingress,servicemonitor -n gin-demo
+```
+
+如果 SYNC 报错，先看 `kubectl describe application -n argocd gin-demo` 的 Conditions/Events，或者 `kubectl -n argocd logs deploy/argocd-repo-server`（拉仓库/渲染 chart 失败会在这里）。常见原因：
+- repoURL 写错、仓库是 private 但没配凭据（`ComparisonError: ... authentication required`）；
+- chart 渲染失败（本地 `helm template deploy/charts/gin-demo` 已通过，不太可能）。
+
+---
+
+## 第 2 步：验证 Pod 与入口
+
+```bash
+kubectl get pods -n gin-demo -o wide          # 期望 gin-demo-xxxx 1/1 Running
+kubectl logs -n gin-demo deploy/gin-demo --tail=20
+```
+
+日志应有 `gin-demo dev listening on :8080`。访问入口：
+
+```bash
+# Mac 上（注意 --noproxy，否则会被本机代理接管）
+curl --noproxy '*' -H 'Host: gin-demo.mirai-wsl.net' http://100.117.83.21/healthz
+curl --noproxy '*' -H 'Host: gin-demo.mirai-wsl.net' http://100.117.83.21/hello/forge
+```
+
+期望输出：
+- `/healthz` → `{"service":"gin-demo","status":"ok","version":"dev"}`
+- `/hello/forge` → `{"message":"hello, forge!","trace_id":"<32位hex>"}`
+
+浏览器访问（可选）：Mac 的 `/etc/hosts` 加一行 `100.117.83.21 gin-demo.mirai-wsl.net`（需管理员权限），然后打开 `http://gin-demo.mirai-wsl.net/hello/forge`。
+
+---
+
+## 第 3 步：验证可观测性接入（这一步证明它接到了刚装的栈）
+
+### 3.1 链路追踪 → Jaeger
+
+每打一次 `/hello/forge` 会生成一个 `GET /hello/:name` 的服务器 span，OTLP/HTTP 发到 `jaeger.observability.svc:4318`。
+
+```bash
+curl --noproxy '*' -H 'Host: gin-demo.mirai-wsl.net' http://100.117.83.21/hello/forge   # 多打几次
+```
+
+- 打开 `http://jaeger.mirai-wsl.net` → Service 下拉里选 **`gin-demo`** → Find Traces，应看到 `GET /hello/:name` 的 span（attributes 里有 `demo.name=forge`、`http.response.status_code=200`）。
+- 或命令行：`curl 'http://jaeger.observability.svc:16686/api/v3/services'`（在 WSL 里 `curl` 不通集群内 DNS，用 `kubectl run` 或 port-forward；最简单还是 UI）。
+- 排障：`kubectl logs -n gin-demo deploy/gin-demo | grep -i otel`；Pod 里 `nc jaeger.observability.svc 4318` 应通。
+
+> 说明：Jaeger v2 在 `observability` ns 里是 memory 存储，Pod 重启 trace 就没了，正常。
+> 注意 app 的 exporter 走明文 HTTP（`http://...:4318`），Jaeger 的 OTLP/HTTP 端口默认接受明文，OK。
+
+### 3.2 指标 → Prometheus（ServiceMonitor）
+
+chart 里带了 `ServiceMonitor`（`monitoring.coreos.com/v1`，selector 匹配 `app: gin-demo`，`namespaceSelector.matchNames: [gin-demo]`，endpoint `http` → `/metrics`）。Prometheus 的 `serviceMonitorSelector: {}`（空=全选）且 `serviceMonitorNamespaceSelector: {}`（全 ns），所以会自动发现。
+
+```bash
+# Mac 上能访问 Prometheus（hosts 已有 prom.mirai-wsl.net）
+curl --noproxy '*' -H 'Host: prom.mirai-wsl.net' 'http://100.117.83.21/api/v1/targets?state=active' | grep -o 'gin-demo[^"]*' | head
+# 或者直接在 Prometheus UI: http://prom.mirai-wsl.net/targets 找 job="gin-demo"
+```
+
+期望在 Prometheus 查询：`gin_demo_http_requests_total{namespace="gin-demo"}` 有数据，`gin_demo_http_request_duration_seconds_bucket` 有分位数。若没有：
+- `kubectl get servicemonitor -n gin-demo`，`kubectl describe servicemonitor -n gin-demo gin-demo`；
+- Prometheus 目标是 `namespace` 看 `gin-demo` 的 job 是否 DOWN；Service 端口名必须是 `http`（chart 里是）。
+- 注意 `ServiceMonitor` 的 label 在 chart 里写了 `release: prometheus`（kube-prometheus-stack 默认的 selector；此处 selector 是空的所以非必需，但留着无妨）。
+
+### 3.3 日志 → Loki（Promtail 自动采）
+
+Promtail 已经采所有 Pod 的 stdout，不需要改任何东西。`http://grafana.mirai-wsl.net`（admin / forge-admin）→ Explore → Loki → `{namespace="gin-demo"}`，或者 `{app="gin-demo"}`（chart 给 Pod 打了 `app: gin-demo` 标签），应能看到 `request method=GET route=/hello/:name status=200 ... trace_id=...` 的日志。日志里已有 trace_id，可以拿去 Jaeger 按 TraceID 查。
+
+---
+
+## （可选）如果 GHCR 包设为 private
+
+1. 创建一个只读包 token（GitHub → Settings → Developer settings → Personal access tokens，勾 `read:packages`）。
+2. 在 `gin-demo` ns 建 Secret：
+   ```bash
+   kubectl create ns gin-demo --dry-run=client -o yaml | kubectl apply -f -
+   kubectl create secret docker-registry ghcr-pull -n gin-demo \
+     --docker-server=ghcr.io --docker-username=mirai-zen --docker-password=<token>
+   ```
+3. chart 的 `values.yaml` 里 `imagePullSecrets: [{name: ghcr-pull}]`（提交到 Git，ArgoCD 会同步）。
+   或者直接把仓库设成 public，不用这步。
+
+## （可选）把 3 分钟轮询变快
+
+ArgoCD 默认 ~3 分钟.polling Git；GitHub webhook 从公网进不到你这台机器（只有 Tailscale 内网），所以只能缩短轮询：
+
+```bash
+kubectl patch cm argocd-cm -n argocd --type merge -p '{"data":{"timeout.reconciliation":"60s"}}'
+kubectl rollout restart statefulset argocd-application-controller -n argocd
+```
+
+---
+
+## 回滚 / 清理
+
+```bash
+kubectl delete application -n argocd gin-demo --cascade=foreground   # finalizer 会删掉 ns 里所有资源
+# 如果 namespace 残留（rare）：
+kubectl delete ns gin-demo
+```
+
+删除 Application 会按 finalizer `resources-finalizer.argocd.argoproj.io` 清理 Deployment/Service/Ingress/ServiceMonitor 和 `gin-demo` namespace。

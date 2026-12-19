@@ -1,0 +1,7 @@
+.git
+.github
+deploy
+argocd
+gin-demo
+*.md
+.DS_Store
