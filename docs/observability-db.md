@@ -1,0 +1,89 @@
+# gin-demo 的可观测性与数据库接入（2026-12-19 更新）
+
+这篇说明本轮给 `gin-demo` 加的三类能力：**日志**（stdout + OTLP 双路）、**指标**（ServiceMonitor 拉 + OTLP 推双路）、**数据库**（MySQL）。代码在 `main.go`，配置在 `deploy/charts/gin-demo/values.yaml`。
+
+## 1. 三种信号分别发到哪里
+
+| 信号 | 方式 | 目标 | 客户端库 / 环境变量 |
+| --- | --- | --- | --- |
+| Traces | OTLP/HTTP push | Jaeger v2 `jaeger.observability.svc:4318` | `otlptracehttp`；`OTEL_EXPORTER_OTLP_ENDPOINT` |
+| Logs ① | stdout → Promtail 采 | Loki（`{namespace="gin-demo"}`） | 无需配置，Promtail DaemonSet 已装 |
+| Logs ② | OTLP/HTTP push | Loki 原生入口 `loki.observability.svc:3100/otlp/v1/logs` | `otlploghttp`；`OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` |
+| Metrics ① | pull `/metrics` | Prometheus（ServiceMonitor，`job="gin-demo"`） | `promhttp` + `gin_demo_http_requests_total`、`gin_demo_http_request_duration_seconds` |
+| Metrics ② | OTLP/HTTP push | Prometheus OTLP 接收器 `...observability.svc:9090/api/v1/otlp/v1/metrics` | `otlpmetrichttp`；`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` |
+| DB | SQL | MySQL（WSL Docker，`host.docker.internal:3306`，库 `gin_demo`，表 `visits`） | `go-sql-driver/mysql`；`DATABASE_DSN`（Secret `gin-demo-db`） |
+
+> 双路的说明：日志 `stdout` 那份是 Promtail 抓的（带 `trace_id` 便于与 Jaeger 关联），OTLP 那份是 app 重新格式化的（带 `severity_text` 等结构化字段）。指标同理：pull 侧是 Prometheus 标准命名 `gin_demo_http_*`，push 侧是 OTel 命名 `gin_demo_otlp_*`。**这是刻意演示两种接入方式并存**，生产里通常二选一；若要合并，删掉 `observability.logsEndpoint` / `metricsEndpoint` 即可退回只走 Promtail/ServiceMonitor。
+
+## 2. 代码层面做了什么（main.go）
+
+- **`setupTelemetry`**：按 env 分别创建 tracer / logger / meter provider。`OTEL_EXPORTER_OTLP_ENDPOINT` 为空时不启用任何信号（本地直接 `go run .` 不报错）；`OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` / `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` 各自独立，配了就启用对应 exporter。
+  - 日志用 `sdklog.NewLoggerProvider(WithResource, WithProcessor(NewBatchProcessor(otlploghttp)))`，`otel.SetLoggerProvider`。
+  - 指标用 `sdkmetric.NewPeriodicReader(otlpmetrichttp, WithInterval(OTEL_METRIC_EXPORT_INTERVAL 或 10s))` + `sdkmetric.NewMeterProvider(WithReader)`，`otel.SetMeterProvider`。
+- **`tracingMiddleware`**：每个请求建一个 server span（`GET /route`），结束后：
+  - Prometheus 计数器/直方图 `Inc/Observe`；
+  - OTLP 计数器 `gin_demo_otlp_requests_total{method,route,status}` + 直方图 `gin_demo_otlp_request_duration_seconds{method,route}`；
+  - `log.Printf(... trace_id=...)` 到 stdout（Promtail）；
+  - `tel.emitLog(ctx, ...)` 推一条结构化日志（带 method/route/status/trace_id/span_id）到 OTLP。
+- **`setupDB` / `dbMiddleware`**：`sql.Open("mysql", DSN)`，启动时 ping 一次（失败只打日志不退出），`/healthz` 每次 ping 返回 `db: ok|error|disabled`。
+  - `POST /visits/:name?note=xxx` → `INSERT INTO visits(name, note)`
+  - `GET /visits` → 最近 20 行
+- **配置入口**：`deploy/charts/gin-demo/values.yaml` 的 `observability.{otlpEndpoint,logsEndpoint,metricsEndpoint}` 和 `database.{enabled,secretName,secretKey}`；Deployment 模板里把对应环境变量注入（DSN 走 `secretKeyRef`，不落 values）。
+
+## 3. 集群里做了什么（一次性动作）
+
+1. **MySQL**（WSL）：
+   ```bash
+   # 建库 gin_demo、用户 gin_demo@%（随机口令）、表 visits
+   # CREATE TABLE visits(id BIGINT UNSIGNED AUTO_INCREMENT PK, name VARCHAR(64), note VARCHAR(255), created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, KEY idx_created(created_at))
+   ```
+   用户口令随机生成，写在 k8s Secret 里，**不要**提交进 Git；创建语句见上面命令行（在 `/root/docker/mysql` 的容器里执行，root 口令读 `/root/docker/mysql/.env`）。
+2. **Secret**（ns `gin-demo`）：`kubectl -n gin-demo create secret generic gin-demo-db --from-literal=DATABASE_DSN='gin_demo:<pw>@tcp(host.docker.internal:3306)/gin_demo?charset=utf8mb4&parseTime=true&loc=Local&timeout=5s&readTimeout=5s&writeTimeout=5s'`。**它不由 ArgoCD 管理**（不在 Git），删 Application 不会删它，重装时要重新建或用 `existingSecret`。
+   - Pod 里访问 MySQL 走 `host.docker.internal`（CoreDNS 转发到节点 resolv.conf，解析为 `192.168.65.254`）；实测 Pod 内 `nc 192.168.65.254 3306` 通。
+3. **Prometheus 开启 OTLP 接收器**（observability）：
+   - 改 `/root/k8s/forge/observability/prometheus/values.yaml`：`prometheus.prometheusSpec.enableOTLPReceiver: true` + `otlp.promoteResourceAttributes: [service.name, service.namespace, service.version, k8s.namespace.name, k8s.pod.name]`。
+   - `helm upgrade --install prometheus prometheus-community/kube-prometheus-stack --version 92.22.0 -n observability -f values.yaml`，Prometheus Pod 滚动重启一次（StatefulSet 0→1）。
+   - 验证：`GET /api/v1/status/flags` 里 `web.enable-otlp-receiver=true`；`POST /api/v1/otlp/v1/metrics` 空 payload 返回 200。
+   - 注意：Grafana 内置的 Prometheus 数据源会**自动**看到 push 来的指标（同一个 TSDB），无需改数据源。
+4. **Loki OTLP 入口**：无改动。Loki 3.6.11 的 `/otlp/v1/logs` 原生可用（`auth_enabled: false`，实测 POST 返回 204，`service_name` 自动成为 label）。
+
+## 4. 验证清单（都实际跑过，2026-12-19 19:10）
+
+```bash
+# ① 经 Ingress 调接口
+curl --noproxy '*' -H 'Host: gin-demo.mirai-wsl.net' http://100.117.83.21/healthz          # {"db":"ok",...}
+curl --noproxy '*' -X POST -H 'Host: gin-demo.mirai-wsl.net' 'http://100.117.83.21/visits/forge?note=demo'  # {"status":"inserted"}
+curl --noproxy '*' -H 'Host: gin-demo.mirai-wsl.net' http://100.117.83.21/visits           # 读回 rows
+curl --noproxy '*' -H 'Host: gin-demo.mirai-wsl.net' http://100.117.83.21/hello/forge      # trace_id
+
+# ② Jaeger（UI: http://jaeger.mirai-wsl.net，Service 选 gin-demo）
+curl -s 'http://jaeger/api/v3/services'  → 包含 "gin-demo"
+curl -s 'http://jaeger/api/v3/traces?query.service_name=gin-demo&query.start_time_min=../max=..' → 有 GET /healthz 等 span
+
+# ③ Prometheus（UI: http://prom.mirai-wsl.net）
+gin_demo_http_requests_total{namespace="gin-demo"}          # pull 侧，5 条 series（/healthz /metrics /hello/:name...）
+gin_demo_http_request_duration_seconds_bucket{namespace="gin-demo"}
+gin_demo_otlp_requests_total{job="gin-demo"}                # push 侧，5 条 series，带 service_name/service_version
+gin_demo_otlp_request_duration_seconds_bucket{job="gin-demo"}
+
+# ④ Grafana（http://grafana.mirai-wsl.net，admin/forge-admin）→ Explore → Loki
+{namespace="gin-demo"}            # Promtail 抓的 stdout，带 trace_id
+{service_name="gin-demo"}         # 应用直推的 OTLP 日志，带 severity_text=INFO
+# 然后 Grafana Explore → Jaeger，Trace ID 填上面 trace_id 可串联
+```
+
+## 5. 排障点（实测碰到过的）
+
+- **`OTEL_METRIC_EXPORT_INTERVAL` 单位**：OTel 规范里该环境变量是毫秒整数（如 `10000`），不是 `5s`；写 `5s` 会被 SDK 打一条 `parse duration: invalid duration: expected integer milliseconds` 并忽略（不影响其他功能）。我在本地测试时踩到过，chart 里没设这个变量（默认 10s）。
+- **Loki OTLP 路由**：入口是 `/otlp/v1/logs`（不是 `/v1/logs`）。OTLP exporter 用 `WithEndpointURL(".../otlp/v1/logs")` 时不会自动追加路径；直接传 base URL（`.../otlp`）也会被 SDK 追加 `/v1/logs`，所以显式写全路径最稳。
+- **Prometheus OTLP 路由**：`/api/v1/otlp/v1/metrics`；不开 `--web.enable-otlp-receiver` 会返回 404 + 提示。kube-prometheus-stack 92.22.0 的 `enableOTLPReceiver` 模板已支持，直接 helm upgrade 即可，不用手改 args。
+- **`/healthz` 做 readiness**：它现在会 Ping DB（超时走 context 约 5s），DB 挂时 `/healthz` 仍返回 200 但 body 里 `db: error: ...`——readiness 不看 body，所以 Pod 不会因为 DB 掉线被重启，这是有意的（先保证服务活着，能报警查日志）。
+- **日志重复**：stdout + OTLP 两路都进 Loki，Grafana 里 `{namespace="gin-demo"}` 和 `{service_name="gin-demo"}` 会各有一条相同内容（格式略不同）。演示双路没问题；想干净就删掉 chart 里的 `logsEndpoint`。
+
+## 6. 相关文件
+
+- `main.go`（含 `setupTelemetry`/`setupDB`/中间件）
+- `deploy/charts/gin-demo/values.yaml`（observability.* 三个 endpoint、database.*）
+- `deploy/charts/gin-demo/templates/deployment.yaml`（env 注入）
+- `docs/argocd-deploy.md`（从零部署手册，第 3 节已同步双路说明）
+- WSL 侧：`/root/k8s/forge/observability/prometheus/values.yaml`（enableOTLPReceiver）；`/dev-environment.md`（集群状态记录）

@@ -1,12 +1,15 @@
 # 操作手册：把 gin-demo 用 ArgoCD 部署到 forge 集群
 
-这份手册给你自己动手用的。项目代码、Dockerfile、chart、CI workflow、Application YAML 都已经准备好，  
-剩下 **建仓库 → 推代码 → 触发 CI → 在 ArgoCD 里应用 Application → 验证可观测性**。
+这份手册记录"第一次从零部署"的步骤（已走通，留作参考）。项目代码、Dockerfile、chart、CI workflow、Application YAML 都已就绪；
+建仓库/推代码/建 Application 这几步已经做过一次（2026-12-19 18:16 首次部署、19:09 第二版含 DB+OTLP）。
+后续改代码只需要 `git push`，CI 自动构建并回写 tag，ArgoCD 自动同步。
+**新增的日志/指标/数据库细节见 `docs/observability-db.md`。**
 
-> 当前状态（2026-12-19 17:40 核对）：ArgoCD v3.5.1 运行中（ns `argocd`），**没有任何 Application**；  
-> `argocd` ns 下**没有 repository Secret**（公开仓库不用）；集群有 `ingress-nginx`、MetalLB（`172.18.0.200`）、  
-> `observability` ns（Prometheus / Grafana / Loki / Promtail / Jaeger）、`radar`、`metrics-server`。  
-> Mac 的 `kubectl` 已指向集群（`kubectl get nodes` 可见 3 个 Ready 节点）；Mac 的 hosts 里**还没有** `gin-demo.mirai-wsl.net`。
+> 当前状态（2026-12-19 19:10 核对）：Application `gin-demo` 已建好（`Synced`/`Healthy`），Pod `gin-demo-xxxx` 在跑，  
+> 入口 `gin-demo.mirai-wsl.net` 走 ingress-nginx；镜像 `ghcr.io/mirai-zen/gin-demo:<tag>` public；  
+> `observability` ns 里 Prometheus / Grafana / Loki / Promtail / Jaeger 都在，Prometheus 已开 OTLP 接收器；  
+> 数据库 MySQL 在 WSL Docker 里（`host.docker.internal:3306`，库 `gin_demo`，表 `visits`）。  
+> **请先看 docs/observability-db.md 了解日志/指标/数据库的接入方式**（本手册是"第一次从零部署"的步骤，现已走通，留作参考）。
 
 
 
@@ -110,8 +113,15 @@ curl --noproxy '*' -H 'Host: gin-demo.mirai-wsl.net' http://100.117.83.21/hello/
 
 期望输出：
 
-- `/healthz` → `{"service":"gin-demo","status":"ok","version":"dev"}`
+- `/healthz` → `{"db":"ok","service":"gin-demo","status":"ok","version":"dev"}`
 - `/hello/forge` → `{"message":"hello, forge!","trace_id":"<32位hex>"}`
+
+**数据库接口**（SQL 直接对接 MySQL，chart 用 `DATABASE_DSN` Secret 注入，见 `docs/observability-db.md`）：
+
+```bash
+curl --noproxy '*' -X POST -H 'Host: gin-demo.mirai-wsl.net' 'http://100.117.83.21/visits/forge?note=demo'   # 写一行
+curl --noproxy '*' -H 'Host: gin-demo.mirai-wsl.net' http://100.117.83.21/visits                                  # 读最近 20 行
+```
 
 浏览器访问（可选）：Mac 的 `/etc/hosts` 加一行 `100.117.83.21 gin-demo.mirai-wsl.net`（需管理员权限），然后打开 `http://gin-demo.mirai-wsl.net/hello/forge`。
 
@@ -152,9 +162,15 @@ curl --noproxy '*' -H 'Host: prom.mirai-wsl.net' 'http://100.117.83.21/api/v1/ta
 - Prometheus 目标是 `namespace` 看 `gin-demo` 的 job 是否 DOWN；Service 端口名必须是 `http`（chart 里是）。
 - 注意 `ServiceMonitor` 的 label 在 chart 里写了 `release: prometheus`（kube-prometheus-stack 默认的 selector；此处 selector 是空的所以非必需，但留着无妨）。
 
-### 3.3 日志 → Loki（Promtail 自动采）
+### 3.3 日志 → Loki（两条路：Promtail 采 stdout + 应用直推 OTLP）
 
-Promtail 已经采所有 Pod 的 stdout，不需要改任何东西。`http://grafana.mirai-wsl.net`（admin / forge-admin）→ Explore → Loki → `{namespace="gin-demo"}`，或者 `{app="gin-demo"}`（chart 给 Pod 打了 `app: gin-demo` 标签），应能看到 `request method=GET route=/hello/:name status=200 ... trace_id=...` 的日志。日志里已有 trace_id，可以拿去 Jaeger 按 TraceID 查。
+- **Promtail 自动采 stdout**：`{namespace="gin-demo"}` 或 `{app="gin-demo"}`，日志行里带 `trace_id`。
+- **应用直推 OTLP 日志**：Deployment 里的 `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://loki.observability.svc:3100/otlp/v1/logs`，Loki 里用 `{service_name="gin-demo"}` 查（带 `severity_text`、`detected_level` 等结构字段）。注意这条日志是 app 重新格式化过的 `request method=... route=... status=...`，与 stdout 那份内容相同、格式略异；**两份都会进 Loki，属重复**，以后二选一即可（要 trace_id 就留 Promtail；要结构化字段就留 OTLP，并在代码里把 trace_id 放 attributes）。
+
+### 3.4 指标 → Prometheus（两条路：ServiceMonitor 拉取 + OTLP 推送）
+
+- **拉取**：`gin_demo_http_requests_total{namespace="gin-demo"}`（来自 `/metrics`）。
+- **推送（OTLP）**：`gin_demo_otlp_requests_total{job="gin-demo"}`、`gin_demo_otlp_request_duration_seconds_bucket`。需要 Prometheus 开 `web.enable-otlp-receiver`——已在 `/root/k8s/forge/observability/prometheus/values.yaml` 里设置 `prometheus.prometheusSpec.enableOTLPReceiver: true`（应用后 flag 为 true，POST `/api/v1/otlp/v1/metrics` 返回 200）。推送侧指标资源属性里会带上 `service_name`、`service_version`（由 `promoteResourceAttributes` 提升成标签）。
 
 ---
 
@@ -180,6 +196,17 @@ kubectl rollout restart statefulset argocd-application-controller -n argocd
 ```
 
 ---
+
+## 新增依赖（2026-12-19 这轮）
+
+| 依赖/组件 | 版本/位置 | 说明 |
+| --- | --- | --- |
+| MySQL 驱动 `github.com/go-sql-driver/mysql` | v1.10.0 | 应用里面用 `database/sql` 直接连 |
+| `go.opentelemetry.io/otel/sdk/log` | v1.48.0 | 日志 SDK，配 `otlploghttp` v0.24.0 推 Loki |
+| `go.opentelemetry.io/otel/sdk/metric` + `otlpmetrichttp` | v1.48.0 | 指标 SDK，推 Prometheus OTLP 接收器 |
+| Prometheus `enableOTLPReceiver` | observability/prometheus/values.yaml | 已 `helm upgrade` 生效，Prometheus Pod 滚动重启过一次 |
+| DB Secret | ns `gin-demo` 的 `gin-demo-db`（key `DATABASE_DSN`） | 手建，**不在 Git 里**；ArgoCD 不会删它（它不由 Application 管理） |
+| MySQL 库与账号 | 库 `gin_demo`、表 `visits`、用户 `gin_demo@%` | 在 WSL 的 mysql 容器里手工建 |
 
 ## 回滚 / 清理
 
