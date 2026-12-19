@@ -24,7 +24,7 @@ spec:
         - values.yaml
   destination:
     server: https://kubernetes.default.svc
-    namespace: forge-test
+    namespace: forge-dev
   syncPolicy:
     automated:
       prune: true

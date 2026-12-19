@@ -7,7 +7,7 @@
 | 信号 | 方式 | 目标 | 客户端库 / 环境变量 |
 | --- | --- | --- | --- |
 | Traces | OTLP/HTTP push | Jaeger v2 `jaeger.observability.svc:4318` | `otlptracehttp`；`OTEL_EXPORTER_OTLP_ENDPOINT` |
-| Logs ① | stdout → Promtail 采 | Loki（`{namespace="forge-test"}`） | 无需配置，Promtail DaemonSet 已装 |
+| Logs ① | stdout → Promtail 采 | Loki（`{namespace="forge-dev"}`） | 无需配置，Promtail DaemonSet 已装 |
 | Logs ② | OTLP/HTTP push | Loki 原生入口 `loki.observability.svc:3100/otlp/v1/logs` | `otlploghttp`；`OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` |
 | Metrics ① | pull `/metrics` | Prometheus（ServiceMonitor，`job="gin-demo"`） | `promhttp` + `gin_demo_http_requests_total`、`gin_demo_http_request_duration_seconds` |
 | Metrics ② | OTLP/HTTP push | Prometheus OTLP 接收器 `...observability.svc:9090/api/v1/otlp/v1/metrics` | `otlpmetrichttp`；`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` |
@@ -38,7 +38,7 @@
    # CREATE TABLE visits(id BIGINT UNSIGNED AUTO_INCREMENT PK, name VARCHAR(64), note VARCHAR(255), created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, KEY idx_created(created_at))
    ```
    用户口令随机生成，写在 k8s Secret 里，**不要**提交进 Git；创建语句见上面命令行（在 `/root/docker/mysql` 的容器里执行，root 口令读 `/root/docker/mysql/.env`）。
-2. **Secret**（ns `forge-test`）：`kubectl -n forge-test create secret generic gin-demo-db --from-literal=DATABASE_DSN='gin_demo:<pw>@tcp(host.docker.internal:3306)/gin_demo?charset=utf8mb4&parseTime=true&loc=Local&timeout=5s&readTimeout=5s&writeTimeout=5s'`。**它不由 ArgoCD 管理**（不在 Git），删 Application 不会删它，重装时要重新建或用 `existingSecret`。
+2. **Secret**（ns `forge-dev`）：`kubectl -n forge-dev create secret generic gin-demo-db --from-literal=DATABASE_DSN='gin_demo:<pw>@tcp(host.docker.internal:3306)/gin_demo?charset=utf8mb4&parseTime=true&loc=Local&timeout=5s&readTimeout=5s&writeTimeout=5s'`。**它不由 ArgoCD 管理**（不在 Git），删 Application 不会删它，重装时要重新建或用 `existingSecret`。
    - Pod 里访问 MySQL 走 `host.docker.internal`（CoreDNS 转发到节点 resolv.conf，解析为 `192.168.65.254`）；实测 Pod 内 `nc 192.168.65.254 3306` 通。
 3. **Prometheus 开启 OTLP 接收器**（observability）：
    - 改 `/root/k8s/forge/observability/prometheus/values.yaml`：`prometheus.prometheusSpec.enableOTLPReceiver: true` + `otlp.promoteResourceAttributes: [service.name, service.namespace, service.version, k8s.namespace.name, k8s.pod.name]`。
@@ -51,23 +51,23 @@
 
 ```bash
 # ① 经 Ingress 调接口
-curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 http://forge-test.mirai-wsl.net/gin-demo/healthz          # {"db":"ok",...}
-curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 -X POST 'http://forge-test.mirai-wsl.net/gin-demo/visits/forge?note=demo'  # {"status":"inserted"}
-curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 http://forge-test.mirai-wsl.net/gin-demo/visits           # 读回 rows
-curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 http://forge-test.mirai-wsl.net/gin-demo/hello/forge      # trace_id
+curl --noproxy '*' --resolve forge-dev.mirai-wsl.net:80:100.117.83.21 http://forge-dev.mirai-wsl.net/gin-demo/healthz          # {"db":"ok",...}
+curl --noproxy '*' --resolve forge-dev.mirai-wsl.net:80:100.117.83.21 -X POST 'http://forge-dev.mirai-wsl.net/gin-demo/visits/forge?note=demo'  # {"status":"inserted"}
+curl --noproxy '*' --resolve forge-dev.mirai-wsl.net:80:100.117.83.21 http://forge-dev.mirai-wsl.net/gin-demo/visits           # 读回 rows
+curl --noproxy '*' --resolve forge-dev.mirai-wsl.net:80:100.117.83.21 http://forge-dev.mirai-wsl.net/gin-demo/hello/forge      # trace_id
 
 # ② Jaeger（UI: http://jaeger.mirai-wsl.net，Service 选 gin-demo）
 curl -s 'http://jaeger/api/v3/services'  → 包含 "gin-demo"
 curl -s 'http://jaeger/api/v3/traces?query.service_name=gin-demo&query.start_time_min=../max=..' → 有 GET /healthz 等 span
 
 # ③ Prometheus（UI: http://prom.mirai-wsl.net）
-gin_demo_http_requests_total{namespace="forge-test"}          # pull 侧，5 条 series（/healthz /metrics /hello/:name...）
-gin_demo_http_request_duration_seconds_bucket{namespace="forge-test"}
+gin_demo_http_requests_total{namespace="forge-dev"}          # pull 侧，5 条 series（/healthz /metrics /hello/:name...）
+gin_demo_http_request_duration_seconds_bucket{namespace="forge-dev"}
 gin_demo_otlp_requests_total{job="gin-demo"}                # push 侧，5 条 series，带 service_name/service_version
 gin_demo_otlp_request_duration_seconds_bucket{job="gin-demo"}
 
 # ④ Grafana（http://grafana.mirai-wsl.net，admin/forge-admin）→ Explore → Loki
-{namespace="forge-test"}            # Promtail 抓的 stdout，带 trace_id
+{namespace="forge-dev"}            # Promtail 抓的 stdout，带 trace_id
 {service_name="gin-demo"}         # 应用直推的 OTLP 日志，带 severity_text=INFO
 # 然后 Grafana Explore → Jaeger，Trace ID 填上面 trace_id 可串联
 ```
@@ -78,7 +78,7 @@ gin_demo_otlp_request_duration_seconds_bucket{job="gin-demo"}
 - **Loki OTLP 路由**：入口是 `/otlp/v1/logs`（不是 `/v1/logs`）。OTLP exporter 用 `WithEndpointURL(".../otlp/v1/logs")` 时不会自动追加路径；直接传 base URL（`.../otlp`）也会被 SDK 追加 `/v1/logs`，所以显式写全路径最稳。
 - **Prometheus OTLP 路由**：`/api/v1/otlp/v1/metrics`；不开 `--web.enable-otlp-receiver` 会返回 404 + 提示。kube-prometheus-stack 92.22.0 的 `enableOTLPReceiver` 模板已支持，直接 helm upgrade 即可，不用手改 args。
 - **`/healthz` 做 readiness**：它现在会 Ping DB（超时走 context 约 5s），DB 挂时 `/healthz` 仍返回 200 但 body 里 `db: error: ...`——readiness 不看 body，所以 Pod 不会因为 DB 掉线被重启，这是有意的（先保证服务活着，能报警查日志）。
-- **日志重复**：stdout + OTLP 两路都进 Loki，Grafana 里 `{namespace="forge-test"}` 和 `{service_name="gin-demo"}` 会各有一条相同内容（格式略不同）。演示双路没问题；想干净就删掉 chart 里的 `logsEndpoint`。
+- **日志重复**：stdout + OTLP 两路都进 Loki，Grafana 里 `{namespace="forge-dev"}` 和 `{service_name="gin-demo"}` 会各有一条相同内容（格式略不同）。演示双路没问题；想干净就删掉 chart 里的 `logsEndpoint`。
 
 ## 6. 相关文件
 

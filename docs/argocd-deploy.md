@@ -6,7 +6,7 @@
 **新增的日志/指标/数据库细节见 `docs/observability-db.md`。**
 
 > 当前状态（2026-12-19 19:10 核对）：Application `gin-demo` 已建好（`Synced`/`Healthy`），Pod `gin-demo-xxxx` 在跑，  
-> 入口 `http://forge-test.mirai-wsl.net/gin-demo/` 走 ingress-nginx；镜像 `ghcr.io/mirai-zen/gin-demo:<tag>` public；  
+> 入口 `http://forge-dev.mirai-wsl.net/gin-demo/` 走 ingress-nginx；镜像 `ghcr.io/mirai-zen/gin-demo:<tag>` public；  
 > `observability` ns 里 Prometheus / Grafana / Loki / Promtail / Jaeger 都在，Prometheus 已开 OTLP 接收器；  
 > 数据库 MySQL 在 WSL Docker 里（`host.docker.internal:3306`，库 `gin_demo`，表 `visits`）。  
 > **请先看 docs/observability-db.md 了解日志/指标/数据库的接入方式**（本手册是"第一次从零部署"的步骤，现已走通，留作参考）。
@@ -40,14 +40,14 @@ git push -u origin main
 2. **GHCR 包可见性**（关键，容易漏）：
    - 首次推送后到 `https://github.com/users/mirai-zen/packages/container/gin-demo/settings`  
      把 Package visibility 改成 **Public**（或确认是 public）。
-   - 如果保持 private：需要在 `forge-test` namespace 建 `kubernetes.io/dockerconfigjson` Secret，并在 chart 的 `imagePullSecrets` 里填名字（见文末「可选」）。
+   - 如果保持 private：需要在 `forge-dev` namespace 建 `kubernetes.io/dockerconfigjson` Secret，并在 chart 的 `imagePullSecrets` 里填名字（见文末「可选」）。
    - 目前 `gh auth status` 的 token 只有 `repo`/`gist`/`read:org`，**没有 `write:packages`**——但 CI 用的是仓库内置的 `GITHUB_TOKEN`，workflow 里写了 `permissions: packages: write` 即可，不需要你本地登录 GHCR。只有你想在 WSL 手动 `docker push` 时才需要 `gh auth refresh -s write:packages` + `docker login ghcr.io`。
 
 ---
 
 ## 第 1 步：在 ArgoCD 建 Application（你自己操作）
 
-`argocd/application.yaml` 已经写好（`repoURL: https://github.com/mirai-zen/gin-demo.git`、path `deploy/charts/gin-demo`、目标 ns `forge-test`、automated prune+selfHeal、`CreateNamespace=true`）。两种方式选一种：
+`argocd/application.yaml` 已经写好（`repoURL: https://github.com/mirai-zen/gin-demo.git`、path `deploy/charts/gin-demo`、目标 ns `forge-dev`、automated prune+selfHeal、`CreateNamespace=true`）。两种方式选一种：
 
 **方式 A：kubectl apply（推荐）**
 
@@ -78,7 +78,7 @@ ssh wsl 'KUBECONFIG=/root/.kube/config kubectl apply -f /tmp/application.yaml'
 - Revision：`HEAD`（或 `main`）
 - Path：`deploy/charts/gin-demo`
 - Cluster URL：`https://kubernetes.default.svc`
-- Namespace：`forge-test`  
+- Namespace：`forge-dev`  
   → Create。建完会几秒～3 分钟内自动 sync（ArgoCD 默认轮询）。
 
 **sync 后看状态**：
@@ -107,8 +107,8 @@ kubectl logs -n gin-demo deploy/gin-demo --tail=20
 
 ```bash
 # Mac 上（注意 --noproxy，否则会被本机代理接管）
-curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 http://forge-test.mirai-wsl.net/gin-demo/healthz
-curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 http://forge-test.mirai-wsl.net/gin-demo/hello/forge
+curl --noproxy '*' --resolve forge-dev.mirai-wsl.net:80:100.117.83.21 http://forge-dev.mirai-wsl.net/gin-demo/healthz
+curl --noproxy '*' --resolve forge-dev.mirai-wsl.net:80:100.117.83.21 http://forge-dev.mirai-wsl.net/gin-demo/hello/forge
 ```
 
 期望输出：
@@ -119,11 +119,11 @@ curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 http://fo
 **数据库接口**（SQL 直接对接 MySQL，chart 用 `DATABASE_DSN` Secret 注入，见 `docs/observability-db.md`）：
 
 ```bash
-curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 -X POST 'http://forge-test.mirai-wsl.net/gin-demo/visits/forge?note=demo'   # 写一行
-curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 http://forge-test.mirai-wsl.net/gin-demo/visits                                  # 读最近 20 行
+curl --noproxy '*' --resolve forge-dev.mirai-wsl.net:80:100.117.83.21 -X POST 'http://forge-dev.mirai-wsl.net/gin-demo/visits/forge?note=demo'   # 写一行
+curl --noproxy '*' --resolve forge-dev.mirai-wsl.net:80:100.117.83.21 http://forge-dev.mirai-wsl.net/gin-demo/visits                                  # 读最近 20 行
 ```
 
-浏览器访问（可选）：Mac 的 `/etc/hosts` 加一行 `100.117.83.21 forge-test.mirai-wsl.net`（需管理员权限），然后打开 `http://forge-test.mirai-wsl.net/gin-demo/hello/forge`。
+浏览器访问（可选）：Mac 的 `/etc/hosts` 加一行 `100.117.83.21 forge-dev.mirai-wsl.net`（需管理员权限），然后打开 `http://forge-dev.mirai-wsl.net/gin-demo/hello/forge`。
 
 ---
 
@@ -134,7 +134,7 @@ curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 http://fo
 每打一次 `/hello/forge` 会生成一个 `GET /hello/:name` 的服务器 span，OTLP/HTTP 发到 `jaeger.observability.svc:4318`。
 
 ```bash
-curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 http://forge-test.mirai-wsl.net/gin-demo/hello/forge   # 多打几次
+curl --noproxy '*' --resolve forge-dev.mirai-wsl.net:80:100.117.83.21 http://forge-dev.mirai-wsl.net/gin-demo/hello/forge   # 多打几次
 ```
 
 - 打开 `http://jaeger.mirai-wsl.net` → Service 下拉里选 **`gin-demo`** → Find Traces，应看到 `GET /hello/:name` 的 span（attributes 里有 `demo.name=forge`、`http.response.status_code=200`）。
@@ -148,7 +148,7 @@ curl --noproxy '*' --resolve forge-test.mirai-wsl.net:80:100.117.83.21 http://fo
 
 ### 3.2 指标 → Prometheus（ServiceMonitor）
 
-chart 里带了 `ServiceMonitor`（`monitoring.coreos.com/v1`，selector 匹配 `app: gin-demo`，`namespaceSelector.matchNames: [forge-test]`，endpoint `http` → `/metrics`）。Prometheus 的 `serviceMonitorSelector: {}`（空=全选）且 `serviceMonitorNamespaceSelector: {}`（全 ns），所以会自动发现。
+chart 里带了 `ServiceMonitor`（`monitoring.coreos.com/v1`，selector 匹配 `app: gin-demo`，`namespaceSelector.matchNames: [forge-dev]`，endpoint `http` → `/metrics`）。Prometheus 的 `serviceMonitorSelector: {}`（空=全选）且 `serviceMonitorNamespaceSelector: {}`（全 ns），所以会自动发现。
 
 ```bash
 # Mac 上能访问 Prometheus（hosts 已有 prom.mirai-wsl.net）
@@ -156,20 +156,20 @@ curl --noproxy '*' -H 'Host: prom.mirai-wsl.net' 'http://100.117.83.21/api/v1/ta
 # 或者直接在 Prometheus UI: http://prom.mirai-wsl.net/targets 找 job="gin-demo"
 ```
 
-期望在 Prometheus 查询：`gin_demo_http_requests_total{namespace="forge-test"}` 有数据，`gin_demo_http_request_duration_seconds_bucket` 有分位数。若没有：
+期望在 Prometheus 查询：`gin_demo_http_requests_total{namespace="forge-dev"}` 有数据，`gin_demo_http_request_duration_seconds_bucket` 有分位数。若没有：
 
 - `kubectl get servicemonitor -n gin-demo`，`kubectl describe servicemonitor -n gin-demo gin-demo`；
-- Prometheus 目标是 `namespace` 看 `forge-test` 的 job 是否 DOWN；Service 端口名必须是 `http`（chart 里是）。
+- Prometheus 目标是 `namespace` 看 `forge-dev` 的 job 是否 DOWN；Service 端口名必须是 `http`（chart 里是）。
 - 注意 `ServiceMonitor` 的 label 在 chart 里写了 `release: prometheus`（kube-prometheus-stack 默认的 selector；此处 selector 是空的所以非必需，但留着无妨）。
 
 ### 3.3 日志 → Loki（两条路：Promtail 采 stdout + 应用直推 OTLP）
 
-- **Promtail 自动采 stdout**：`{namespace="forge-test"}` 或 `{app="gin-demo"}`，日志行里带 `trace_id`。
+- **Promtail 自动采 stdout**：`{namespace="forge-dev"}` 或 `{app="gin-demo"}`，日志行里带 `trace_id`。
 - **应用直推 OTLP 日志**：Deployment 里的 `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://loki.observability.svc:3100/otlp/v1/logs`，Loki 里用 `{service_name="gin-demo"}` 查（带 `severity_text`、`detected_level` 等结构字段）。注意这条日志是 app 重新格式化过的 `request method=... route=... status=...`，与 stdout 那份内容相同、格式略异；**两份都会进 Loki，属重复**，以后二选一即可（要 trace_id 就留 Promtail；要结构化字段就留 OTLP，并在代码里把 trace_id 放 attributes）。
 
 ### 3.4 指标 → Prometheus（两条路：ServiceMonitor 拉取 + OTLP 推送）
 
-- **拉取**：`gin_demo_http_requests_total{namespace="forge-test"}`（来自 `/metrics`）。
+- **拉取**：`gin_demo_http_requests_total{namespace="forge-dev"}`（来自 `/metrics`）。
 - **推送（OTLP）**：`gin_demo_otlp_requests_total{job="gin-demo"}`、`gin_demo_otlp_request_duration_seconds_bucket`。需要 Prometheus 开 `web.enable-otlp-receiver`——已在 `/root/k8s/forge/observability/prometheus/values.yaml` 里设置 `prometheus.prometheusSpec.enableOTLPReceiver: true`（应用后 flag 为 true，POST `/api/v1/otlp/v1/metrics` 返回 200）。推送侧指标资源属性里会带上 `service_name`、`service_version`（由 `promoteResourceAttributes` 提升成标签）。
 
 ---
@@ -177,9 +177,9 @@ curl --noproxy '*' -H 'Host: prom.mirai-wsl.net' 'http://100.117.83.21/api/v1/ta
 ## （可选）如果 GHCR 包设为 private
 
 1. 创建一个只读包 token（GitHub → Settings → Developer settings → Personal access tokens，勾 `read:packages`）。
-2. 在 `forge-test` ns 建 Secret：
+2. 在 `forge-dev` ns 建 Secret：
    ```bash
-   kubectl create ns forge-test --dry-run=client -o yaml | kubectl apply -f -
+   kubectl create ns forge-dev --dry-run=client -o yaml | kubectl apply -f -
    kubectl create secret docker-registry ghcr-pull -n gin-demo \
      --docker-server=ghcr.io --docker-username=mirai-zen --docker-password=<token>
    ```
@@ -205,7 +205,7 @@ kubectl rollout restart statefulset argocd-application-controller -n argocd
 | `go.opentelemetry.io/otel/sdk/log` | v1.48.0 | 日志 SDK，配 `otlploghttp` v0.24.0 推 Loki |
 | `go.opentelemetry.io/otel/sdk/metric` + `otlpmetrichttp` | v1.48.0 | 指标 SDK，推 Prometheus OTLP 接收器 |
 | Prometheus `enableOTLPReceiver` | observability/prometheus/values.yaml | 已 `helm upgrade` 生效，Prometheus Pod 滚动重启过一次 |
-| DB Secret | ns `forge-test` 的 `gin-demo-db`（key `DATABASE_DSN`） | 手建，**不在 Git 里**；ArgoCD 不会删它（它不由 Application 管理） |
+| DB Secret | ns `forge-dev` 的 `gin-demo-db`（key `DATABASE_DSN`） | 手建，**不在 Git 里**；ArgoCD 不会删它（它不由 Application 管理） |
 | MySQL 库与账号 | 库 `gin_demo`、表 `visits`、用户 `gin_demo@%` | 在 WSL 的 mysql 容器里手工建 |
 
 ## 回滚 / 清理
@@ -213,7 +213,7 @@ kubectl rollout restart statefulset argocd-application-controller -n argocd
 ```bash
 kubectl delete application -n argocd gin-demo --cascade=foreground   # finalizer 会删掉 ns 里所有资源
 # 如果 namespace 残留（rare）：
-kubectl delete ns forge-test
+kubectl delete ns forge-dev
 ```
 
-删除 Application 会按 finalizer `resources-finalizer.argocd.argoproj.io` 清理 Deployment/Service/Ingress/ServiceMonitor 和 `forge-test` namespace。
+删除 Application 会按 finalizer `resources-finalizer.argocd.argoproj.io` 清理 Deployment/Service/Ingress/ServiceMonitor 和 `forge-dev` namespace。

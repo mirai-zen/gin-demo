@@ -16,7 +16,7 @@ Go + Gin 的最小 demo 服务，带 OpenTelemetry（OTLP/HTTP → Jaeger）链�
 
 - **链路追踪**：Service 里起了 OTLP/HTTP exporter，读环境变量 `OTEL_EXPORTER_OTLP_ENDPOINT`。chart 里默认注入 `http://jaeger.observability.svc:4318`，Jaeger v2 接收后可在 `http://jaeger.mirai-wsl.net` 的 Service 下拉里看到 `gin-demo`。
 - **指标**：`/metrics` 暴露在 8080 端口；chart 带一个 `ServiceMonitor`（`monitoring.coreos.com/v1`），Prometheus 会自动发现并抓取（job 名 `gin-demo`），指标在 `http://prom.mirai-wsl.net` 查 `gin_demo_http_requests_total`。
-- **日志（双路）**：Promtail 采集 Pod stdout（`{namespace="forge-test"}`，带 trace_id）；同时应用通过 OTLP 直推 Loki `/otlp/v1/logs`（`{service_name="gin-demo"}`，带 `severity_text` 等结构字段）。
+- **日志（双路）**：Promtail 采集 Pod stdout（`{namespace="forge-dev"}`，带 trace_id）；同时应用通过 OTLP 直推 Loki `/otlp/v1/logs`（`{service_name="gin-demo"}`，带 `severity_text` 等结构字段）。
 - **指标（双路）**：ServiceMonitor 拉 `/metrics`（`gin_demo_http_*`）；同时应用通过 OTLP 推到 Prometheus OTLP 接收器（`gin_demo_otlp_*`，需 `web.enable-otlp-receiver=true`）。
 - **数据库**：MySQL 在 WSL Docker（`host.docker.internal:3306`，库 `gin_demo`，表 `visits`）；DSN 由 namespace 里的 Secret `gin-demo-db` 提供（`DATABASE_DSN`），不写在 values 里。`/healthz` 会返回 `db: ok`。
 - 详细接入说明和验证命令：`docs/observability-db.md`。
