@@ -1,19 +1,19 @@
 # gin-demo 的可观测性与数据库接入（2026-12-19 更新）
 
-这篇说明本轮给 `gin-demo` 加的三类能力：**日志**（stdout + OTLP 双路）、**指标**（ServiceMonitor 拉 + OTLP 推双路）、**数据库**（MySQL）。代码在 `main.go`，配置在 `deploy/charts/gin-demo/values.yaml`。
+这篇说明 `gin-demo` 的三类可观测能力：**日志**（stdout 单行 JSON，Alloy 采集；OTLP 直推为可选项默认关）、**指标**（ServiceMonitor 拉 + OTLP 推双路）、**数据库**（MySQL）。代码在 `main.go`，配置在 `deploy/charts/gin-demo/files/app-config.yaml`。
 
 ## 1. 三种信号分别发到哪里
 
 | 信号 | 方式 | 目标 | 客户端库 / 环境变量 |
 | --- | --- | --- | --- |
 | Traces | OTLP/HTTP push | Tempo 2.9 `tempo.observability.svc:4318`（2026-12-20 由 Jaeger 改） | `otlptracehttp`；`observability.otlpEndpoint`（env `OTEL_EXPORTER_OTLP_ENDPOINT` 可覆盖） |
-| Logs ① | stdout → Promtail 采 | Loki（`{namespace="forge-dev"}`） | 无需配置，Promtail DaemonSet 已装 |
+| Logs ①（主） | stdout JSON 单行 → Grafana Alloy 采 | Loki（`{namespace="forge-dev"}`, `app="gin-demo"`） | `slog.NewJSONHandler(os.Stdout)`；字段 time/level/msg/service/version + 业务字段，请求日志带 trace_id/span_id/method/route/status/duration_ms |
 | Logs ② | OTLP/HTTP push | Loki 原生入口 `loki.observability.svc:3100/otlp/v1/logs` | `otlploghttp`；`OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` |
 | Metrics ① | pull `/metrics` | Prometheus（ServiceMonitor，`job="gin-demo"`） | `promhttp` + `gin_demo_http_requests_total`、`gin_demo_http_request_duration_seconds` |
 | Metrics ② | OTLP/HTTP push | Prometheus OTLP 接收器 `...observability.svc:9090/api/v1/otlp/v1/metrics` | `otlpmetrichttp`；`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` |
 | DB | SQL | MySQL（WSL Docker，`host.docker.internal:3306`，库 `gin_demo`，表 `visits`） | `go-sql-driver/mysql`；`DATABASE_DSN`（Secret `gin-demo-db`） |
 
-> 双路的说明：日志 `stdout` 那份是 Promtail 抓的（带 `trace_id` 便于与 Jaeger 关联），OTLP 那份是 app 重新格式化的（带 `severity_text` 等结构化字段）。指标同理：pull 侧是 Prometheus 标准命名 `gin_demo_http_*`，push 侧是 OTel 命名 `gin_demo_otlp_*`。**这是刻意演示两种接入方式并存**，生产里通常二选一；若要合并，删掉 `observability.logsEndpoint` / `metricsEndpoint` 即可退回只走 Promtail/ServiceMonitor。
+> 日志规范（2026-12-20 18:25 起）：**日志只走 stdout**（单行 JSON，Alloy 采集），字段约定见 README；OTLP 日志通道保留代码但默认关闭（`observability.logsEndpoint: ""`），避免 Loki 里同一行日志出现两份。指标仍是双路演示（pull `gin_demo_http_*` + push `gin_demo_otlp_*`）。
 
 ## 2. 代码层面做了什么（main.go）
 
@@ -23,7 +23,7 @@
 - **`tracingMiddleware`**：每个请求建一个 server span（`GET /route`），结束后：
   - Prometheus 计数器/直方图 `Inc/Observe`；
   - OTLP 计数器 `gin_demo_otlp_requests_total{method,route,status}` + 直方图 `gin_demo_otlp_request_duration_seconds{method,route}`；
-  - `log.Printf(... trace_id=...)` 到 stdout（Promtail）；
+  - `slog.Info("http_request", ... trace_id ...)` 一行 JSON 到 stdout（Alloy → Loki）；
   - `tel.emitLog(ctx, ...)` 推一条结构化日志（带 method/route/status/trace_id/span_id）到 OTLP。
 - **`setupDB` / `dbMiddleware`**：`sql.Open("mysql", DSN)`，启动时 ping 一次（失败只打日志不退出），`/healthz` 每次 ping 返回 `db: ok|error|disabled`。
   - `POST /visits/:name?note=xxx` → `INSERT INTO visits(name, note)`
@@ -67,7 +67,7 @@ gin_demo_otlp_requests_total{job="gin-demo"}                # push 侧，5 条 s
 gin_demo_otlp_request_duration_seconds_bucket{job="gin-demo"}
 
 # ④ Grafana（http://grafana.mirai-wsl.net，admin/forge-admin）→ Explore → Loki
-{namespace="forge-dev"}            # Promtail 抓的 stdout，带 trace_id
+{namespace="forge-dev", app="gin-demo"}   # Alloy 采的 stdout JSON，可 | json 展开 trace_id
 {service_name="gin-demo"}         # 应用直推的 OTLP 日志，带 severity_text=INFO
 # 然后 Grafana Explore → Jaeger，Trace ID 填上面 trace_id 可串联
 ```
@@ -78,7 +78,7 @@ gin_demo_otlp_request_duration_seconds_bucket{job="gin-demo"}
 - **Loki OTLP 路由**：入口是 `/otlp/v1/logs`（不是 `/v1/logs`）。OTLP exporter 用 `WithEndpointURL(".../otlp/v1/logs")` 时不会自动追加路径；直接传 base URL（`.../otlp`）也会被 SDK 追加 `/v1/logs`，所以显式写全路径最稳。
 - **Prometheus OTLP 路由**：`/api/v1/otlp/v1/metrics`；不开 `--web.enable-otlp-receiver` 会返回 404 + 提示。kube-prometheus-stack 92.22.0 的 `enableOTLPReceiver` 模板已支持，直接 helm upgrade 即可，不用手改 args。
 - **`/healthz` 做 readiness**：它现在会 Ping DB（超时走 context 约 5s），DB 挂时 `/healthz` 仍返回 200 但 body 里 `db: error: ...`——readiness 不看 body，所以 Pod 不会因为 DB 掉线被重启，这是有意的（先保证服务活着，能报警查日志）。
-- **日志重复**：stdout + OTLP 两路都进 Loki，Grafana 里 `{namespace="forge-dev"}` 和 `{service_name="gin-demo"}` 会各有一条相同内容（格式略不同）。演示双路没问题；想干净就删掉 chart 里的 `logsEndpoint`。
+- **日志重复（已解决）**：2026-12-20 起默认只走 stdout JSON（OTLP `logsEndpoint` 留空），Loki 里不再有双份；若设了 `logsEndpoint` 会恢复双路。
 
 ## 6. 相关文件
 
