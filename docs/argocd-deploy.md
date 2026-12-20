@@ -131,17 +131,17 @@ curl --noproxy '*' --resolve forge-dev.mirai-wsl.net:80:100.117.83.21 http://for
 
 ### 3.1 链路追踪 → Jaeger
 
-每打一次 `/hello/forge` 会生成一个 `GET /hello/:name` 的服务器 span，OTLP/HTTP 发到 `jaeger.observability.svc:4318`。
+每打一次 `/hello/forge` 会生成一个 `GET /hello/:name` 的服务器 span，OTLP/HTTP 发到 `tempo.observability.svc:4318`（2026-12-20 Jaeger 已换成 Tempo）。
 
 ```bash
 curl --noproxy '*' --resolve forge-dev.mirai-wsl.net:80:100.117.83.21 http://forge-dev.mirai-wsl.net/gin-demo/hello/forge   # 多打几次
 ```
 
-- 打开 `http://jaeger.mirai-wsl.net` → Service 下拉里选 **`gin-demo`** → Find Traces，应看到 `GET /hello/:name` 的 span（attributes 里有 `demo.name=forge`、`http.response.status_code=200`）。
-- 或命令行：`curl 'http://jaeger.observability.svc:16686/api/v3/services'`（在 WSL 里 `curl` 不通集群内 DNS，用 `kubectl run` 或 port-forward；最简单还是 UI）。  
+- 打开 Grafana `http://grafana.mirai-wsl.net` → Explore → **Tempo** 数据源，TraceQL `{resource.service.name="gin-demo"}` 或直接贴 trace_id，应看到 `GET /hello/:name` 的 span；也可直接访问 `http://tempo.mirai-wsl.net`。
+- 或命令行：`curl 'http://tempo.mirai-wsl.net/api/search?q={resource.service.name="gin-demo"}&start=<unix_s>&end=<unix_s>'`（经 Ingress；集群内 `curl 'http://tempo.observability.svc:3200/api/search?...'`）。  
   |  |  |  
   | --- | --- |
-- 排障：`kubectl logs -n gin-demo deploy/gin-demo | grep -i otel`；Pod 里 `nc jaeger.observability.svc 4318` 应通。
+- 排障：`kubectl logs -n forge-dev deploy/gin-demo | grep -iE 'traces|config'`；Pod 里 `nc tempo.observability.svc 4318` 应通；看 `kubectl -n observability logs tempo-0`。
 
 > 说明：Jaeger v2 在 `observability` ns 里是 memory 存储，Pod 重启 trace 就没了，正常。  
 > 注意 app 的 exporter 走明文 HTTP（`http://...:4318`），Jaeger 的 OTLP/HTTP 端口默认接受明文，OK。

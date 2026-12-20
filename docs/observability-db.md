@@ -6,7 +6,7 @@
 
 | 信号 | 方式 | 目标 | 客户端库 / 环境变量 |
 | --- | --- | --- | --- |
-| Traces | OTLP/HTTP push | Jaeger v2 `jaeger.observability.svc:4318` | `otlptracehttp`；`OTEL_EXPORTER_OTLP_ENDPOINT` |
+| Traces | OTLP/HTTP push | Tempo 2.9 `tempo.observability.svc:4318`（2026-12-20 由 Jaeger 改） | `otlptracehttp`；`observability.otlpEndpoint`（env `OTEL_EXPORTER_OTLP_ENDPOINT` 可覆盖） |
 | Logs ① | stdout → Promtail 采 | Loki（`{namespace="forge-dev"}`） | 无需配置，Promtail DaemonSet 已装 |
 | Logs ② | OTLP/HTTP push | Loki 原生入口 `loki.observability.svc:3100/otlp/v1/logs` | `otlploghttp`；`OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` |
 | Metrics ① | pull `/metrics` | Prometheus（ServiceMonitor，`job="gin-demo"`） | `promhttp` + `gin_demo_http_requests_total`、`gin_demo_http_request_duration_seconds` |
@@ -56,9 +56,9 @@ curl --noproxy '*' --resolve forge-dev.mirai-wsl.net:80:100.117.83.21 -X POST 'h
 curl --noproxy '*' --resolve forge-dev.mirai-wsl.net:80:100.117.83.21 http://forge-dev.mirai-wsl.net/gin-demo/visits           # 读回 rows
 curl --noproxy '*' --resolve forge-dev.mirai-wsl.net:80:100.117.83.21 http://forge-dev.mirai-wsl.net/gin-demo/hello/forge      # trace_id
 
-# ② Jaeger（UI: http://jaeger.mirai-wsl.net，Service 选 gin-demo）
-curl -s 'http://jaeger/api/v3/services'  → 包含 "gin-demo"
-curl -s 'http://jaeger/api/v3/traces?query.service_name=gin-demo&query.start_time_min=../max=..' → 有 GET /healthz 等 span
+# ② Tempo（http://tempo.mirai-wsl.net 或 Grafana Tempo 数据源；9110/3200，trace 过滤 service.name=gin-demo）
+curl -s -G 'http://tempo.mirai-wsl.net/api/search' --data-urlencode 'q={resource.service.name="gin-demo"}' → 返回 gin-demo 的 traces
+curl -s --resolve tempo.mirai-wsl.net:80:100.117.83.21 'http://tempo.mirai-wsl.net/api/v2/traces/<trace_id>' -H 'Accept: application/json' → 返回 span JSON
 
 # ③ Prometheus（UI: http://prom.mirai-wsl.net）
 gin_demo_http_requests_total{namespace="forge-dev"}          # pull 侧，5 条 series（/healthz /metrics /hello/:name...）

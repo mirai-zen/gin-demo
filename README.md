@@ -14,7 +14,7 @@ Go + Gin 的最小 demo 服务，带 OpenTelemetry（OTLP/HTTP → Jaeger）链�
 
 ## 可观测性
 
-- **链路追踪**：Service 里起了 OTLP/HTTP exporter，读环境变量 `OTEL_EXPORTER_OTLP_ENDPOINT`。chart 里默认注入 `http://jaeger.observability.svc:4318`，Jaeger v2 接收后可在 `http://jaeger.mirai-wsl.net` 的 Service 下拉里看到 `gin-demo`。
+- **链路追踪**：Service 里起了 OTLP/HTTP exporter，读 `app-config.yaml` 的 `observability.otlpEndpoint`（env `OTEL_EXPORTER_OTLP_ENDPOINT` 可覆盖）。默认 `http://tempo.observability.svc:4318`（Tempo 2.9，替代原 Jaeger），在 Grafana 的 Tempo 数据源（Explore / Traces Drilldown）里按 `service.name=gin-demo` 查看 trace；`http://tempo.mirai-wsl.net` 亦可直接查 `/api/search`。
 - **指标**：`/metrics` 暴露在 8080 端口；chart 带一个 `ServiceMonitor`（`monitoring.coreos.com/v1`），Prometheus 会自动发现并抓取（job 名 `gin-demo`），指标在 `http://prom.mirai-wsl.net` 查 `gin_demo_http_requests_total`。
 - **日志（双路）**：Promtail 采集 Pod stdout（`{namespace="forge-dev"}`，带 trace_id）；同时应用通过 OTLP 直推 Loki `/otlp/v1/logs`（`{service_name="gin-demo"}`，带 `severity_text` 等结构字段）。
 - **指标（双路）**：ServiceMonitor 拉 `/metrics`（`gin_demo_http_*`）；同时应用通过 OTLP 推到 Prometheus OTLP 接收器（`gin_demo_otlp_*`，需 `web.enable-otlp-receiver=true`）。
