@@ -15,8 +15,8 @@ database:
   enabled: true
 
 observability:
-  # trace：OTLP/HTTP → Jaeger v2 :4318；留空则关闭 trace（本地 go run 默认）
-  otlpEndpoint: http://jaeger.observability.svc:4318
+  # trace：OTLP/HTTP → Tempo :4318（路径由应用补 /v1/traces）；留空则关闭 trace（本地 go run 默认）
+  otlpEndpoint: http://tempo.observability.svc:4318
   # 日志另走 OTLP → Loki 原生入口；留空则只靠 Promtail 采 stdout
   logsEndpoint: http://loki.observability.svc:3100/otlp/v1/logs
   # 指标另走 OTLP → Prometheus OTLP 接收器；留空则只靠 ServiceMonitor 拉 /metrics
