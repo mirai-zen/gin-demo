@@ -29,8 +29,12 @@ Dockerfile                          # 多阶段：golang:1.26-alpine → distrol
 deploy/
   charts/gin-demo/                  # Helm chart（Deployment / Service / Ingress / ServiceMonitor）
     Chart.yaml
-    values.yaml                     # image.tag 由 CI 回写
-    templates/*
+    values.yaml                     # 部署参数；image.tag 由 CI 回写
+    files/app-config.yaml           # 应用配置（非敏感）：服务标识、OTel endpoint、DB 开关
+    templates/
+      configmap.yaml                # 把 files/app-config.yaml 打成 ConfigMap 挂载
+      deployment.yaml               # 挂载配置 + 注入 Secret(DSN)
+      ingress.yaml / service.yaml / servicemonitor.yaml
   argocd/application.yaml           # ArgoCD Application（手工 apply 一次）
 .github/workflows/ci-cd.yml         # CI：build + push GHCR + 回写 image.tag
 ```

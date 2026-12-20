@@ -1,0 +1,25 @@
+# gin-demo 项目配置（非敏感；chart 打成 ConfigMap 挂到容器 /etc/gin-demo/app-config.yaml）
+#
+# 这里只放「应用自己的配置」：服务标识、可观测性目标、数据库开关。
+# 部署参数（副本/镜像/资源/Ingress/ServiceMonitor）在 ../../values.yaml。
+# 敏感值（DATABASE_DSN）不在这里：由 Secret gin-demo-db 以环境变量注入。
+#
+# 优先级：默认值 < 本文件 < 环境变量（OTEL_EXPORTER_OTLP_ENDPOINT 等仍可覆盖，便于本地 go run）。
+# 监听端口不在这里：由 values.yaml 的 containerPort 经 PORT 环境变量注入，避免两处不一致。
+
+service:
+  name: gin-demo
+  version: dev
+
+database:
+  enabled: true
+
+observability:
+  # trace：OTLP/HTTP → Jaeger v2 :4318；留空则关闭 trace（本地 go run 默认）
+  otlpEndpoint: http://jaeger.observability.svc:4318
+  # 日志另走 OTLP → Loki 原生入口；留空则只靠 Promtail 采 stdout
+  logsEndpoint: http://loki.observability.svc:3100/otlp/v1/logs
+  # 指标另走 OTLP → Prometheus OTLP 接收器；留空则只靠 ServiceMonitor 拉 /metrics
+  metricsEndpoint: http://prometheus-kube-prometheus-prometheus.observability.svc:9090/api/v1/otlp/v1/metrics
+  # 指标推送间隔（"10s" 这种时长，或纯数字视为毫秒）
+  metricExportInterval: 10s

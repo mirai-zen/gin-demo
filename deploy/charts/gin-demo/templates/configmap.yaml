@@ -1,0 +1,12 @@
+{{- if .Values.config.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-config
+  labels:
+    app: {{ .Release.Name }}
+data:
+  # 项目配置（非敏感）：来自 chart 的 {{ .Values.config.file }}
+  app-config.yaml: |
+{{ .Files.Get .Values.config.file | indent 4 }}
+{{- end }}

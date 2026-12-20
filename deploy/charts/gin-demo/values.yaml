@@ -1,5 +1,9 @@
 replicaCount: 1
 
+# ---- 部署参数（chart 配置）----
+# 只放「应用怎么被调度/暴露」：镜像、副本、资源、端口、Service、Ingress、ServiceMonitor。
+# 应用自己的配置（服务标识、OTel endpoint、数据库开关）在 files/app-config.yaml。
+
 image:
   repository: ghcr.io/mirai-zen/gin-demo
   tag: "sha-076f850"
@@ -29,25 +33,22 @@ resources:
     cpu: 200m
     memory: 128Mi
 
-# 可观测性
-observability:
+# 项目配置文件：被打成 ConfigMap 挂到容器 /etc/gin-demo/app-config.yaml（应用读它）
+config:
   enabled: true
-  serviceName: gin-demo
-  # OTLP base URL：trace 发这里（Jaeger v2 的 OTLP/HTTP 4318）
-  otlpEndpoint: http://jaeger.observability.svc:4318
-  # OTLP 日志：Loki 原生 /otlp 入口（LogQL 里标签为 service_name="gin-demo"）
-  logsEndpoint: http://loki.observability.svc:3100/otlp/v1/logs
-  # OTLP 指标 push：Prometheus OTLP 接收器（需 web.enable-otlp-receiver=true，已在 observability/prometheus values 里开启）
-  metricsEndpoint: http://prometheus-kube-prometheus-prometheus.observability.svc:9090/api/v1/otlp/v1/metrics
-  # 同时保留 /metrics 拉取（ServiceMonitor）
-  prometheus:
-    enabled: true
-    interval: 15s
-    scrapeTimeout: 10s
+  # 相对 chart 目录的文件；内容见 files/app-config.yaml
+  file: files/app-config.yaml
+  mountPath: /etc/gin-demo
 
-# 数据库（MySQL 在 WSL Docker 里，Pod 经 host.docker.internal:3306 访问）
-# DSN 不写死在 values 里：values 只放 Secret 名和 key，由外部创建 Secret（见 docs/argocd-deploy.md）
-database:
+# ServiceMonitor（Prometheus Operator 资源，属部署侧接线；应用不读它）
+serviceMonitor:
   enabled: true
+  interval: 15s
+  scrapeTimeout: 10s
+  labels:
+    release: prometheus
+
+# 敏感配置：DSN 以 Secret 注入为环境变量，Secret 由集群侧手工创建（不在 Git）
+database:
   secretName: gin-demo-db
   secretKey: DATABASE_DSN

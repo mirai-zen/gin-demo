@@ -28,7 +28,7 @@
 - **`setupDB` / `dbMiddleware`**：`sql.Open("mysql", DSN)`，启动时 ping 一次（失败只打日志不退出），`/healthz` 每次 ping 返回 `db: ok|error|disabled`。
   - `POST /visits/:name?note=xxx` → `INSERT INTO visits(name, note)`
   - `GET /visits` → 最近 20 行
-- **配置入口**：`deploy/charts/gin-demo/values.yaml` 的 `observability.{otlpEndpoint,logsEndpoint,metricsEndpoint}` 和 `database.{enabled,secretName,secretKey}`；Deployment 模板里把对应环境变量注入（DSN 走 `secretKeyRef`，不落 values）。
+- **配置入口**：应用配置在 `deploy/charts/gin-demo/files/app-config.yaml`（`service.name/version`、`database.enabled`、`observability.{otlpEndpoint,logsEndpoint,metricsEndpoint,metricExportInterval}`），chart 用 `templates/configmap.yaml` 打成 ConfigMap 挂到容器 `/etc/gin-demo/app-config.yaml`，应用启动时读取（路径可用 `APP_CONFIG` 覆盖；本地 `go run .` 不带配置文件时回退默认值/env）。部署参数（副本/镜像/资源/Ingress/ServiceMonitor）仍在 `values.yaml`；DSN 走 Secret `gin-demo-db` 的环境变量 `DATABASE_DSN`（`secretKeyRef`，不落 ConfigMap/values）。优先级：默认值 < app-config.yaml < 环境变量（`OTEL_*`、`PORT` 可覆盖）。
 
 ## 3. 集群里做了什么（一次性动作）
 
@@ -83,7 +83,9 @@ gin_demo_otlp_request_duration_seconds_bucket{job="gin-demo"}
 ## 6. 相关文件
 
 - `main.go`（含 `setupTelemetry`/`setupDB`/中间件）
-- `deploy/charts/gin-demo/values.yaml`（observability.* 三个 endpoint、database.*）
-- `deploy/charts/gin-demo/templates/deployment.yaml`（env 注入）
+- `deploy/charts/gin-demo/files/app-config.yaml`（应用配置：service / database / observability）
+- `deploy/charts/gin-demo/values.yaml`（部署参数：镜像/副本/资源/Ingress、config 挂载、serviceMonitor、database Secret 名）
+- `deploy/charts/gin-demo/templates/configmap.yaml`（files/app-config.yaml → ConfigMap）
+- `deploy/charts/gin-demo/templates/deployment.yaml`（挂 ConfigMap + 注入 APP_CONFIG / DATABASE_DSN）
 - `docs/argocd-deploy.md`（从零部署手册，第 3 节已同步双路说明）
 - WSL 侧：`/root/k8s/forge/observability/prometheus/values.yaml`（enableOTLPReceiver）；`/dev-environment.md`（集群状态记录）

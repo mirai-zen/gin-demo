@@ -13,6 +13,11 @@ spec:
     metadata:
       labels:
         app: {{ .Release.Name }}
+      {{- if .Values.config.enabled }}
+      annotations:
+        # 配置文件变了，模板 hash 变，ArgoCD sync 后 Pod 自动滚动重启
+        checksum/config: {{ .Files.Get .Values.config.file | sha256sum }}
+      {{- end }}
     spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -28,27 +33,25 @@ spec:
           env:
             - name: PORT
               value: "{{ .Values.containerPort }}"
-            - name: OTEL_SERVICE_NAME
-              value: "{{ .Values.observability.serviceName }}"
-            {{- if .Values.observability.enabled }}
-            - name: OTEL_EXPORTER_OTLP_ENDPOINT
-              value: "{{ .Values.observability.otlpEndpoint }}"
-            {{- if .Values.observability.logsEndpoint }}
-            - name: OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
-              value: "{{ .Values.observability.logsEndpoint }}"
+            {{- if .Values.config.enabled }}
+            # 项目配置文件路径（ConfigMap 挂载到 {{ .Values.config.mountPath }}）
+            - name: APP_CONFIG
+              value: "{{ .Values.config.mountPath }}/app-config.yaml"
             {{- end }}
-            {{- if .Values.observability.metricsEndpoint }}
-            - name: OTEL_EXPORTER_OTLP_METRICS_ENDPOINT
-              value: "{{ .Values.observability.metricsEndpoint }}"
-            {{- end }}
-            {{- end }}
-            {{- if .Values.database.enabled }}
+            {{- if .Values.database.secretName }}
+            # 敏感配置走 Secret：DSN 由 Secret 注入，不落 ConfigMap/values
             - name: DATABASE_DSN
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.database.secretName }}
                   key: {{ .Values.database.secretKey }}
             {{- end }}
+          {{- if .Values.config.enabled }}
+          volumeMounts:
+            - name: config
+              mountPath: {{ .Values.config.mountPath }}
+              readOnly: true
+          {{- end }}
           readinessProbe:
             httpGet:
               path: /healthz
@@ -63,3 +66,10 @@ spec:
             periodSeconds: 15
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
+      {{- if .Values.config.enabled }}
+      volumes:
+        # 挂目录（不用 subPath）：ConfigMap 更新能反映到容器内文件
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}-config
+      {{- end }}

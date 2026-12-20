@@ -1,11 +1,11 @@
-{{- if and .Values.observability.enabled .Values.observability.prometheus.enabled }}
+{{- if .Values.serviceMonitor.enabled }}
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
   name: {{ .Release.Name }}
   labels:
     app: {{ .Release.Name }}
-    release: prometheus
+    {{- toYaml .Values.serviceMonitor.labels | nindent 4 }}
 spec:
   selector:
     matchLabels:
@@ -16,6 +16,6 @@ spec:
   endpoints:
     - port: http
       path: /metrics
-      interval: {{ .Values.observability.prometheus.interval }}
-      scrapeTimeout: {{ .Values.observability.prometheus.scrapeTimeout }}
+      interval: {{ .Values.serviceMonitor.interval }}
+      scrapeTimeout: {{ .Values.serviceMonitor.scrapeTimeout }}
 {{- end }}

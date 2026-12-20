@@ -32,11 +32,13 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.34.0"
 	"go.opentelemetry.io/otel/trace"
+	"go.yaml.in/yaml/v3"
 )
 
 var (
-	serviceName    = envOr("OTEL_SERVICE_NAME", "gin-demo")
-	serviceVersion = envOr("APP_VERSION", "dev")
+	serviceName    = "gin-demo"
+	serviceVersion = "dev"
+	appCfg         = defaultAppConfig()
 
 	// Prometheus（pull 侧，/metrics 暴露，ServiceMonitor 抓取）
 	httpRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -66,8 +68,79 @@ func envOr(key, def string) string {
 	return def
 }
 
+// appConfig 是项目自己的配置（非敏感、非部署参数），由 chart 的 ConfigMap 挂到容器
+// /etc/gin-demo/app-config.yaml；路径可用 APP_CONFIG 覆盖。敏感值（DATABASE_DSN）仍走 Secret 环境变量。
+type appConfig struct {
+	Service struct {
+		Name    string `yaml:"name"`
+		Version string `yaml:"version"`
+	} `yaml:"service"`
+	Database struct {
+		Enabled *bool `yaml:"enabled"`
+	} `yaml:"database"`
+	Observability struct {
+		OTLPEndpoint         string `yaml:"otlpEndpoint"`
+		LogsEndpoint         string `yaml:"logsEndpoint"`
+		MetricsEndpoint      string `yaml:"metricsEndpoint"`
+		MetricExportInterval string `yaml:"metricExportInterval"`
+	} `yaml:"observability"`
+}
+
+const defaultConfigPath = "/etc/gin-demo/app-config.yaml"
+
+func defaultAppConfig() appConfig {
+	c := appConfig{}
+	c.Service.Name = "gin-demo"
+	c.Service.Version = "dev"
+	c.Observability.MetricExportInterval = "10s"
+	return c
+}
+
+// loadAppConfig 读取配置文件（存在才读），再用环境变量覆盖，最后生效到全局/派生 getter。
+func loadAppConfig() {
+	path := envOr("APP_CONFIG", defaultConfigPath)
+	if data, err := os.ReadFile(path); err == nil {
+		if err := yaml.Unmarshal(data, &appCfg); err != nil {
+			log.Printf("app config %s parse error (using defaults/env): %v", path, err)
+			appCfg = defaultAppConfig()
+		} else {
+			log.Printf("app config loaded from %s", path)
+		}
+	} else if os.Getenv("APP_CONFIG") != "" {
+		log.Printf("app config %s not readable (using defaults/env): %v", path, err)
+	}
+
+	defaults := defaultAppConfig()
+	if appCfg.Service.Name == "" {
+		appCfg.Service.Name = defaults.Service.Name
+	}
+	if appCfg.Service.Version == "" {
+		appCfg.Service.Version = defaults.Service.Version
+	}
+	if appCfg.Observability.MetricExportInterval == "" {
+		appCfg.Observability.MetricExportInterval = defaults.Observability.MetricExportInterval
+	}
+
+	// 环境变量（OTel 标准变量 / PORT / APP_VERSION）优先级高于配置文件：
+	// 配置文件里设了值才生效；对应 env 非空时 env 覆盖。
+	serviceName = envOr("OTEL_SERVICE_NAME", appCfg.Service.Name)
+	serviceVersion = envOr("APP_VERSION", appCfg.Service.Version)
+	if v := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"); v != "" {
+		appCfg.Observability.OTLPEndpoint = v
+	}
+	if v := os.Getenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"); v != "" {
+		appCfg.Observability.LogsEndpoint = v
+	}
+	if v := os.Getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"); v != "" {
+		appCfg.Observability.MetricsEndpoint = v
+	}
+	if v := os.Getenv("OTEL_METRIC_EXPORT_INTERVAL"); v != "" {
+		appCfg.Observability.MetricExportInterval = v
+	}
+}
+
 func otlpEndpoint() string {
-	return strings.TrimRight(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"), "/")
+	return strings.TrimRight(appCfg.Observability.OTLPEndpoint, "/")
 }
 
 func baseResource() *resource.Resource {
@@ -85,7 +158,23 @@ type telemetry struct {
 	otlp   otellog.Logger
 }
 
-// setupTelemetry 按环境变量分别启用三种信号（未设置 endpoint 时对应信号自动 noop）：
+// parseInterval 解析指标推送间隔："10s" 这类时长；纯数字按 OTel 约定视为毫秒（如 "10000"）。
+func parseInterval(v string) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 10 * time.Second
+	}
+	if d, err := time.ParseDuration(v); err == nil {
+		return d
+	}
+	if ms, err := strconv.Atoi(v); err == nil && ms > 0 {
+		return time.Duration(ms) * time.Millisecond
+	}
+	log.Printf("invalid metricExportInterval %q, falling back to 10s", v)
+	return 10 * time.Second
+}
+
+// setupTelemetry 按配置（app-config.yaml，env 可覆盖）分别启用三种信号（未设置 endpoint 时对应信号自动 noop）：
 //   - OTEL_EXPORTER_OTLP_ENDPOINT: trace + log + metric 的公共 base URL（本 demo 指向 Jaeger :4318，同时 Loki 也有 /otlp 入口）
 //   - OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: 日志专用 URL（如 http://loki.observability.svc:3100/otlp/v1/logs）
 //   - OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: 指标专用 URL（如 http://prometheus...:9090/api/v1/otlp/v1/metrics）
@@ -111,7 +200,7 @@ func setupTelemetry(ctx context.Context) (*telemetry, error) {
 	}
 
 	// --- logs（OTLP）---
-	if logsEndpoint := os.Getenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"); logsEndpoint != "" {
+	if logsEndpoint := appCfg.Observability.LogsEndpoint; logsEndpoint != "" {
 		exp, err := otlploghttp.New(ctx, otlploghttp.WithEndpointURL(logsEndpoint))
 		if err != nil {
 			return nil, fmt.Errorf("otlp log exporter: %w", err)
@@ -125,12 +214,12 @@ func setupTelemetry(ctx context.Context) (*telemetry, error) {
 	}
 
 	// --- metrics（OTLP push）---
-	if metricsEndpoint := os.Getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"); metricsEndpoint != "" {
+	if metricsEndpoint := appCfg.Observability.MetricsEndpoint; metricsEndpoint != "" {
 		exp, err := otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpointURL(metricsEndpoint))
 		if err != nil {
 			return nil, fmt.Errorf("otlp metric exporter: %w", err)
 		}
-		interval, _ := time.ParseDuration(envOr("OTEL_METRIC_EXPORT_INTERVAL", "10s"))
+		interval := parseInterval(appCfg.Observability.MetricExportInterval)
 		reader := sdkmetric.NewPeriodicReader(exp, sdkmetric.WithInterval(interval))
 		t.meter = sdkmetric.NewMeterProvider(
 			sdkmetric.WithResource(baseResource()),
@@ -260,7 +349,7 @@ func dbMiddleware(db *sql.DB) gin.HandlerFunc {
 
 func setupDB(ctx context.Context) (*sql.DB, error) {
 	dsn := os.Getenv("DATABASE_DSN")
-	if dsn == "" {
+	if dsn == "" || (appCfg.Database.Enabled != nil && !*appCfg.Database.Enabled) {
 		return nil, nil
 	}
 	db, err := sql.Open("mysql", dsn)
@@ -281,6 +370,7 @@ func setupDB(ctx context.Context) (*sql.DB, error) {
 }
 
 func main() {
+	loadAppConfig()
 	ctx := context.Background()
 	tel, err := setupTelemetry(ctx)
 	if err != nil {
