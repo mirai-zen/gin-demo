@@ -47,18 +47,18 @@ git push -u origin main
 
 ## 第 1 步：在 ArgoCD 建 Application（你自己操作）
 
-`argocd/application.yaml` 已经写好（`repoURL: https://github.com/mirai-zen/gin-demo.git`、path `deploy/charts/gin-demo`、目标 ns `forge-dev`、automated prune+selfHeal、`CreateNamespace=true`）。两种方式选一种：
+`deploy/argocd/application.yaml` 已经写好（`repoURL: https://github.com/mirai-zen/gin-demo.git`、path `deploy/charts/gin-demo`、目标 ns `forge-dev`、automated prune+selfHeal、`CreateNamespace=true`）。两种方式选一种：
 
 **方式 A：kubectl apply（推荐）**
 
 ```bash
-kubectl apply -f /Users/mirai/Code/go/gin-demo/argocd/application.yaml
+kubectl apply -f /Users/mirai/Code/go/gin-demo/deploy/argocd/application.yaml
 ```
 
 确认 `kubectl` context 是 `kind-forge`（`kubectl config current-context`）。如果 Mac 的 kubeconfig 没指向集群，用 `ssh wsl` 在 WSL 上执行，把文件拷过去：
 
 ```bash
-scp /Users/mirai/Code/go/gin-demo/argocd/application.yaml wsl:/tmp/
+scp /Users/mirai/Code/go/gin-demo/deploy/argocd/application.yaml wsl:/tmp/
 ssh wsl 'KUBECONFIG=/root/.kube/config kubectl apply -f /tmp/application.yaml'
 ```
 

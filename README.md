@@ -26,11 +26,12 @@ Go + Gin 的最小 demo 服务，带 OpenTelemetry（OTLP/HTTP → Jaeger）链�
 ```
 main.go                             # 服务代码（gin + otel + prometheus）
 Dockerfile                          # 多阶段：golang:1.26-alpine → distroless static
-deploy/charts/gin-demo/             # Helm chart（Deployment / Service / Ingress / ServiceMonitor）
-  Chart.yaml
-  values.yaml                       # image.tag 由 CI 回写
-  templates/*
-argocd/application.yaml             # ArgoCD Application（手工 apply 一次）
+deploy/
+  charts/gin-demo/                  # Helm chart（Deployment / Service / Ingress / ServiceMonitor）
+    Chart.yaml
+    values.yaml                     # image.tag 由 CI 回写
+    templates/*
+  argocd/application.yaml           # ArgoCD Application（手工 apply 一次）
 .github/workflows/ci-cd.yml         # CI：build + push GHCR + 回写 image.tag
 ```
 
