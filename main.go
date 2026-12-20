@@ -184,7 +184,8 @@ func setupTelemetry(ctx context.Context) (*telemetry, error) {
 
 	if base != "" {
 		// --- traces ---
-		exp, err := otlptracehttp.New(ctx)
+		// endpoint 来自 app-config.yaml（http:// 自动视为明文），不再依赖 OTEL_EXPORTER_OTLP_ENDPOINT 环境变量
+		exp, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(base))
 		if err != nil {
 			return nil, fmt.Errorf("otlp trace exporter: %w", err)
 		}
