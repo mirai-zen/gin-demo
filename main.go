@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -62,6 +62,23 @@ func init() {
 	prometheus.MustRegister(httpRequests, httpDuration)
 }
 
+// 日志规范：统一走 stdout 的单行 JSON（log/slog JSONHandler），由 Alloy 采集进 Loki。
+// 字段：time/level/msg + service/version（全局）+ 业务字段；请求日志带 trace_id、method、route、status、duration_ms。
+var logLevel = new(slog.LevelVar)
+
+func parseSlogLevel(v string) slog.Level {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn", "warning":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
+
 func envOr(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -85,6 +102,9 @@ type appConfig struct {
 		MetricsEndpoint      string `yaml:"metricsEndpoint"`
 		MetricExportInterval string `yaml:"metricExportInterval"`
 	} `yaml:"observability"`
+	Logging struct {
+		Level string `yaml:"level"`
+	} `yaml:"logging"`
 }
 
 const defaultConfigPath = "/etc/gin-demo/app-config.yaml"
@@ -94,6 +114,7 @@ func defaultAppConfig() appConfig {
 	c.Service.Name = "gin-demo"
 	c.Service.Version = "dev"
 	c.Observability.MetricExportInterval = "10s"
+	c.Logging.Level = "info"
 	return c
 }
 
@@ -102,13 +123,13 @@ func loadAppConfig() {
 	path := envOr("APP_CONFIG", defaultConfigPath)
 	if data, err := os.ReadFile(path); err == nil {
 		if err := yaml.Unmarshal(data, &appCfg); err != nil {
-			log.Printf("app config %s parse error (using defaults/env): %v", path, err)
+			slog.Warn("app config parse error, using defaults/env", "path", path, "err", err)
 			appCfg = defaultAppConfig()
 		} else {
-			log.Printf("app config loaded from %s", path)
+			slog.Info("app config loaded", "path", path)
 		}
 	} else if os.Getenv("APP_CONFIG") != "" {
-		log.Printf("app config %s not readable (using defaults/env): %v", path, err)
+		slog.Warn("app config not readable, using defaults/env", "path", path, "err", err)
 	}
 
 	defaults := defaultAppConfig()
@@ -121,6 +142,13 @@ func loadAppConfig() {
 	if appCfg.Observability.MetricExportInterval == "" {
 		appCfg.Observability.MetricExportInterval = defaults.Observability.MetricExportInterval
 	}
+	if appCfg.Logging.Level == "" {
+		appCfg.Logging.Level = defaults.Logging.Level
+	}
+	if v := os.Getenv("LOG_LEVEL"); v != "" {
+		appCfg.Logging.Level = v
+	}
+	logLevel.Set(parseSlogLevel(appCfg.Logging.Level))
 
 	// 环境变量（OTel 标准变量 / PORT / APP_VERSION）优先级高于配置文件：
 	// 配置文件里设了值才生效；对应 env 非空时 env 覆盖。
@@ -184,7 +212,7 @@ func parseInterval(v string) time.Duration {
 	if ms, err := strconv.Atoi(v); err == nil && ms > 0 {
 		return time.Duration(ms) * time.Millisecond
 	}
-	log.Printf("invalid metricExportInterval %q, falling back to 10s", v)
+	slog.Warn("invalid metricExportInterval, falling back to 10s", "value", v)
 	return 10 * time.Second
 }
 
@@ -252,13 +280,13 @@ func (t *telemetry) counterInit(m metric.Meter) {
 	otelRequestCounter, err = m.Int64Counter("gin_demo_otlp_requests_total",
 		metric.WithDescription("HTTP requests handled by gin-demo (OTLP push)"))
 	if err != nil {
-		log.Printf("otel counter init: %v", err)
+		slog.Error("otel metric init failed", "metric", "gin_demo_otlp_requests_total", "err", err)
 	}
 	otelRequestDur, err = m.Float64Histogram("gin_demo_otlp_request_duration_seconds",
 		metric.WithDescription("HTTP request latency in seconds (OTLP push)"),
 		metric.WithUnit("s"))
 	if err != nil {
-		log.Printf("otel histogram init: %v", err)
+		slog.Error("otel metric init failed", "metric", "gin_demo_otlp_request_duration_seconds", "err", err)
 	}
 }
 
@@ -339,16 +367,25 @@ func tracingMiddleware(t *telemetry) gin.HandlerFunc {
 		span.SetAttributes(semconv.HTTPResponseStatusCode(status))
 		span.End()
 
-		msg := fmt.Sprintf("request method=%s route=%s status=%d duration=%s",
-			c.Request.Method, route, status, elapsed)
-		// stdout（Promtail → Loki）
-		log.Printf("%s trace_id=%s", msg, span.SpanContext().TraceID())
-		// OTLP（Loki /otlp 入口或任意 OTLP 后端）
-		t.emitLog(ctx, msg,
-			attribute.String("method", c.Request.Method),
-			attribute.String("route", route),
-			attribute.Int("status", status),
+		// 访问日志：一条 INFO/JSON 到 stdout（Alloy → Loki）；trace_id 用于与 Tempo 串联
+		slog.Info("http_request",
+			"method", c.Request.Method,
+			"route", route,
+			"status", status,
+			"duration_ms", float64(elapsed.Microseconds())/1000.0,
+			"trace_id", span.SpanContext().TraceID().String(),
+			"span_id", span.SpanContext().SpanID().String(),
 		)
+		// 可选：OTLP 直推（仅当 logsEndpoint 配置非空；默认关闭，避免与 stdout 重复）
+		if t.otlp != nil {
+			msg := fmt.Sprintf("request method=%s route=%s status=%d duration=%s",
+				c.Request.Method, route, status, elapsed)
+			t.emitLog(ctx, msg,
+				attribute.String("method", c.Request.Method),
+				attribute.String("route", route),
+				attribute.Int("status", status),
+			)
+		}
 	}
 }
 
@@ -377,19 +414,25 @@ func setupDB(ctx context.Context) (*sql.DB, error) {
 
 	// 启动时探测一次；失败不退出（保持服务可启动，/healthz 会如实报告 db 状态）
 	if err := db.PingContext(ctx); err != nil {
-		log.Printf("db ping failed: %v", err)
+		slog.Warn("db ping failed", "component", "database", "err", err)
 	} else {
-		log.Printf("db connected")
+		slog.Info("db connected", "component", "database")
 	}
 	return db, nil
 }
 
 func main() {
+	// 日志先按默认 INFO 初始化，loadAppConfig 后按配置文件/env 调整级别与 service 字段
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel})))
+	logLevel.Set(parseSlogLevel(envOr("LOG_LEVEL", "info")))
 	loadAppConfig()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel})).
+		With("service", serviceName, "version", serviceVersion))
 	ctx := context.Background()
 	tel, err := setupTelemetry(ctx)
 	if err != nil {
-		log.Fatalf("setup telemetry: %v", err)
+		slog.Error("setup telemetry failed", "err", err)
+		os.Exit(1)
 	}
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -399,7 +442,7 @@ func main() {
 
 	db, err := setupDB(ctx)
 	if err != nil {
-		log.Printf("setup db: %v", err)
+		slog.Error("setup db failed", "err", err)
 	}
 	if db != nil {
 		defer db.Close()
@@ -415,6 +458,7 @@ func main() {
 			dbStatus = "ok"
 			if err := d.(*sql.DB).PingContext(c.Request.Context()); err != nil {
 				dbStatus = "error: " + err.Error()
+				slog.Warn("db ping failed", "component", "database", "err", err)
 				tel.emitLog(c.Request.Context(), "db ping failed: "+err.Error(), attribute.String("component", "database"))
 			}
 		}
@@ -444,7 +488,7 @@ func main() {
 		_, err := db.ExecContext(ctx,
 			"INSERT INTO visits (name, note) VALUES (?, ?)", c.Param("name"), c.Query("note"))
 		if err != nil {
-			log.Printf("db insert failed: %v", err)
+			slog.Error("db insert failed", "component", "database", "op", "insert", "err", err)
 			tel.emitLog(ctx, "db insert failed: "+err.Error(),
 				attribute.String("component", "database"), attribute.String("op", "insert"))
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -493,9 +537,10 @@ func main() {
 	srv := &http.Server{Addr: ":" + port, Handler: r}
 
 	go func() {
-		log.Printf("%s %s listening on :%s", serviceName, serviceVersion, port)
+		slog.Info("server listening", "addr", ":"+port)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("listen: %v", err)
+			slog.Error("listen failed", "err", err)
+			os.Exit(1)
 		}
 	}()
 

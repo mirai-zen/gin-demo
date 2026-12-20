@@ -17,9 +17,14 @@ database:
 observability:
   # trace：OTLP/HTTP → Tempo :4318（路径由应用补 /v1/traces）；留空则关闭 trace（本地 go run 默认）
   otlpEndpoint: http://tempo.observability.svc:4318
-  # 日志另走 OTLP → Loki 原生入口；留空则只靠 Promtail 采 stdout
-  logsEndpoint: http://loki.observability.svc:3100/otlp/v1/logs
+  # 日志：默认只走 stdout（JSON 单行，Alloy → Loki），不重复推 OTLP；
+  # 需要 OTLP 直推（Loki 原生 /otlp/v1/logs）时再设 logsEndpoint
+  logsEndpoint: ""
   # 指标另走 OTLP → Prometheus OTLP 接收器；留空则只靠 ServiceMonitor 拉 /metrics
   metricsEndpoint: http://prometheus-kube-prometheus-prometheus.observability.svc:9090/api/v1/otlp/v1/metrics
   # 指标推送间隔（"10s" 这种时长，或纯数字视为毫秒）
   metricExportInterval: 10s
+
+# 日志级别：debug / info / warn / error（env LOG_LEVEL 可覆盖）
+logging:
+  level: info
