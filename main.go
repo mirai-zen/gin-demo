@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -143,6 +144,19 @@ func otlpEndpoint() string {
 	return strings.TrimRight(appCfg.Observability.OTLPEndpoint, "/")
 }
 
+// traceURL 把 base endpoint 补成完整的 traces 路径：WithEndpointURL 在 URL 没有 path 时
+// 会把 path 设成 "/"（覆盖 SDK 默认的 /v1/traces），所以这里显式补 /v1/traces。
+func traceURL(base string) string {
+	base = strings.TrimRight(base, "/")
+	if base == "" {
+		return ""
+	}
+	if u, err := url.Parse(base); err == nil && (u.Path == "" || u.Path == "/") {
+		return base + "/v1/traces"
+	}
+	return base
+}
+
 func baseResource() *resource.Resource {
 	return resource.NewWithAttributes(
 		semconv.SchemaURL,
@@ -185,7 +199,7 @@ func setupTelemetry(ctx context.Context) (*telemetry, error) {
 	if base != "" {
 		// --- traces ---
 		// endpoint 来自 app-config.yaml（http:// 自动视为明文），不再依赖 OTEL_EXPORTER_OTLP_ENDPOINT 环境变量
-		exp, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(base))
+		exp, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(traceURL(base)))
 		if err != nil {
 			return nil, fmt.Errorf("otlp trace exporter: %w", err)
 		}
